@@ -29,15 +29,18 @@
     if (JSON.stringify(CNSSettings.loadAll()) === JSON.stringify(own)) { UI.toast(text); return; }
     UI.toast(changed, { label: 'Undo', run: () => { CNSSettings.save(own, true); UI.toast('Your own settings are back'); } });
   }
+  /** The aircraft of a link, also under the id it had before the catalogue moved (beta_plane is beta_alia now). */
+  const planeOf = id => { const now = UI.resolvePlaneId(id); return (now && UI.PLANES.find(p => p.id === now)) || null; };
   async function applyState(st) {
     if (!st) return false;
     const own = CNSSettings.loadAll(), withLink = 'Opened with the settings of this link';
     if (window.CNSWeather && st.ms) st = Object.assign({}, st, { ms: CNSWeather.fromLink(st) });   // the weather saved with it, or none: never the reader's own
-    if (st.k === 'build' && window.CNSBuildShare) { const r = await CNSBuildShare.applyBuild(st, null, { planeById: id => UI.PLANES.find(p => p.id === id), chargerById: id => (window.CHARGERS_BY_ID || {})[id] }); if (!r.restored) { UI.toast('This share link could not be opened'); return true; } UI.network.recomputeAll(); UI.folderChanged(); UI.setMode('network'); UI.map.drawNet(); UI.map.fitNet(); const done = `Build restored: ${UI.visits.restored(CNSDemand.loadFolder())}`; opened(done, own, `${done}. ${withLink}`); return true; }
+    if (st.k === 'build' && window.CNSBuildShare) { const r = await CNSBuildShare.applyBuild(st, null, { planeById: planeOf, chargerById: id => (window.CHARGERS_BY_ID || {})[id] }); if (!r.restored) { UI.toast('This share link could not be opened'); return true; } UI.network.recomputeAll(); UI.folderChanged(); UI.setMode('network'); UI.map.drawNet(); UI.map.fitNet(); const done = `Build restored: ${UI.visits.restored(CNSDemand.loadFolder())}`; opened(done, own, `${done}. ${withLink}`); return true; }
     if (st.v == null) return false;
     st = CNSBuildShare.cleanRoute(st);
     const by = UI.byId();
-    if (st.a && UI.PLANES.find(p => p.id === st.a)) S.planeId = st.a;
+    const flown = st.a ? planeOf(st.a) : null; if (flown) S.planeId = flown.id;
+    const said = st.a && !flown ? `The aircraft of this link is not in the catalogue any more. Shown with the ${UI.planeShort(UI.plane().name)}` : '';
     if (st.c && UI.CHARGERS.find(c => c.id === st.c)) S.chargerId = st.c;
     if (st.o && by[st.o]) S.origin = by[st.o]; S.dest = by[st.d] || null;   // an embed's range card names only a departure
     S.stops = st.s.map(id => by[id]).filter(Boolean);
@@ -46,7 +49,7 @@
     if (UI.onsite) { UI.onsite.clear(); Object.assign(S.chargerAt, st.ca); Object.assign(S.siteAs, st.cs); }
     UI.plan.onFormChange(true);
     if (UI.onsite && !st.cr) { UI.onsite.chooseEverywhere(UI.onsite.charging().map(a => a.ident), S.chargerId); if (!S.dest) UI.render(); }   // an older link: its charger, at every airport the planner lands on
-    if (S.dest || S.trip === 'training') await UI.plan.simulate(); opened('Shared route opened', own, withLink); return true;
+    if (S.dest || S.trip === 'training') await UI.plan.simulate(); opened(said || 'Shared route opened', own, said ? `${said}. ${withLink}` : withLink); return true;
   }
   // Links that carry the state in the hash (#r=...): every /embed card clicks through to one.
   async function openHashLink() {

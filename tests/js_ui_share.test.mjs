@@ -14,6 +14,7 @@ function shell() {
   const S = app(), log = { toasts: [], simulated: 0, recomputed: 0 };
   Object.assign(S, { document: { addEventListener() {}, createElement: () => ({ classList: { add() {}, remove() {} } }), body: { appendChild() {} } }, setTimeout, clearTimeout, navigator: { clipboard: { writeText: async () => {} } }, console: { ...console, warn() {} } });
   S.CNSUI = { S: { planeId: 'beta_plane', chargerId: 'dc_320', origin: null, dest: null, stops: [], trip: 'one-way', freq: 1, per: 'day' }, $: () => null, esc: s => s, PLANES: Object.values(PLANES), CHARGERS: Object.values(CH), byId: () => BY,
+    resolvePlaneId: id => (PLANES[id] ? id : { old_alia: 'beta_plane', old_velis: 'pipistrel_velis' }[id] || null), plane: () => PLANES[S.CNSUI.S.planeId], planeShort: n => n,
     toast: (t, act) => log.toasts.push({ t, act }), folderChanged() {}, setMode: m => { log.mode = m; }, map: { drawNet() {}, fitNet() {} }, plan: { onFormChange() {}, simulate: async () => { log.simulated++; } },
     network: { recomputeAll: () => { log.recomputed++; recompute(S); } }, visits: { restored: t => `${t.length} routes` }, modal: {} };
   vm.runInContext(fs.readFileSync(new URL('../static/ui/share.js', import.meta.url), 'utf8'), S); return { S, U: S.CNSUI, log };
@@ -49,4 +50,14 @@ test('a hand-made route link: unknown codes and words change nothing, and nothin
     [st.origin, st.dest, ...st.stops].filter(Boolean).forEach(a => assert.ok(a.ident && isFinite(a.latitude_deg), tag)); assert.ok(PLANES[st.planeId] && CH[st.chargerId], tag); assert.equal(S.CNSSettings.winter().on, false);
   }
   const { U } = shell(); assert.equal(await U.share.applyState(null), false); assert.equal(await U.share.applyState('x'), false); assert.equal(await U.share.applyState({ o: 'EHLE' }), false);
+});
+test('a link from before the catalogue moved: its old aircraft ids open as the aircraft they are now', async () => {
+  const A = shell(); add(A.S, 'a', 'beta_plane', ['EHLE', 'EDWI'], 'retour', 2); add(A.S, 'b', 'pipistrel_velis', ['EHLE'], 'training', 3); const blob = plain(A.S.CNSBuildShare.currentBuild());
+  const now = shell(); await now.U.share.applyState(blob); const old = shell(); blob.fl[0].p = 'old_alia'; blob.fl[1].p = 'old_velis'; await old.U.share.applyState(blob);
+  assert.deepEqual(folder(old.S).map(t => t.planeId), ['beta_plane', 'pipistrel_velis']); assert.deepEqual(folder(old.S), folder(now.S)); assert.equal(old.log.toasts.at(-1).t, 'Build restored: 2 routes');
+  const R = shell(); await R.U.share.applyState({ ...ROUTE, a: 'old_velis' }); assert.equal(R.U.S.planeId, 'pipistrel_velis', 'not the aircraft that happened to be on'); assert.equal(R.log.toasts.at(-1).t, 'Shared route opened');
+});
+test('a route link for an aircraft that is gone says so', async () => {
+  const { S, U, log } = shell(); await U.share.applyState({ ...ROUTE, a: 'gone_plane' }); assert.equal(U.S.planeId, 'beta_plane'); const said = `The aircraft of this link is not in the catalogue any more. Shown with the ${PLANES.beta_plane.name}`;
+  assert.equal(log.toasts.at(-1).t, said); S.CNSSettings.save(WINTER); await U.share.applyState({ ...ROUTE, a: 'gone_plane' }); assert.equal(log.toasts.at(-1).t, said + '. Opened with the settings of this link');
 });
