@@ -108,9 +108,11 @@
     const f = document.activeElement;
     if (!due || pressed || typing(f)) return;   // someone is typing in a field: leaving it draws
     due = false;
-    const at = f && ['win', 'act', 'ap', 'i', 'id'].filter(k => f.dataset[k] != null).map(k => `[data-${k}="${CSS.escape(f.dataset[k])}"]`).join(''), y = at ? f.getBoundingClientRect().top : 0;
+    const by = (el, ks) => ks.filter(k => el.dataset[k] != null).map(k => `[data-${k}="${CSS.escape(el.dataset[k])}"]`).join('');
+    const own = f ? by(f, ['win', 'act', 'ap', 'i', 'id']) : '', up = f && !own && f.parentElement ? by(f.parentElement, ['acc', 'ap', 'seg']) : '';   // the head of a section or an airport, a button in a row of choices
+    const at = up ? `${up}>button${by(f, ['v'])}` : own, y = at ? f.getBoundingClientRect().top : 0;
     UI.render();
-    const to = at && !f.isConnected && document.querySelector('#railBody ' + at); if (!to) return;
+    const to = at && !f.isConnected && document.querySelector('#rail ' + at); if (!to) return;   // the body or the buttons under it
     to.focus({ preventScroll: true }); if (to.type === 'text' || to.type === 'number') to.select();
     document.querySelector('#railBody').scrollTop += to.getBoundingClientRect().top - y;   // what grew or shrank above it leaves it where it was
   }

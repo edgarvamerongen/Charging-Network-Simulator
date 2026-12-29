@@ -7,17 +7,30 @@
  * records from CNSDemand.loadFolder() for the standardised Flights input sheet.
  * Touches none of the existing report logic.
  *
- * Depends on: CNSReport.buildPayload, CNSDemand.loadFolder.
+ * Depends on: CNSReport.buildPayload, CNSDemand, CNSScheduler (which charger the day puts a flight on).
  */
 window.CNSSpreadsheet = (function () {
+    // Where a flight was planned with the chargers on site (demand.js, the rule), or the day puts it on one: the chargers it
+    // charges on at each airport, as the day has them, and why they are there. The Charger columns then hold the one where it
+    // charges last. A flight that is not flown gets the ones it would be planned with.
+    function _chargersAt(t, airports, cfgs) {
+        const ruled = CNSDemand.byRule(t), day = CNSDemand.chargingAt(t).map(ident => ({ ident, ids: CNSScheduler.usedAt(t, ident).ids })).filter(x => x.ids.length);
+        if (!ruled && !(window.CNSSites && day.some(x => x.ids.some(CNSSites.isSite)))) return {};
+        const list = day.length ? day : CNSDemand.chargingAt(t).map(ident => ({ ident, ids: [CNSDemand.chargerAt(t, ident, cfgs[ident]).id] })), last = list[list.length - 1]; if (!last) return {};
+        const of = id => (window.CHARGERS_BY_ID || {})[id] || { name: id === t.chargerId ? t.chargerName : id };
+        const said = (id, ident) => { const why = CNSDemand.fleetWhy(id, ident, (airports[ident] || { contribs: [] }).contribs, cfgs[ident]); return of(id).name + (why ? ` (${why})` : ''); };
+        return { chargerId: last.ids[0], chargerName: of(last.ids[0]).name, chargerPower: of(last.ids[0]).power_kw, chargersAt: list.map(x => `${x.ident}: ${x.ids.map(id => said(id, x.ident)).join(', ')}`).join('; ') };
+    }
     // Full, canonical flight records for the round-trippable Flights sheet.
     function _flightsFull() {
+        const airports = CNSDemand.computeAirports(), cfgs = CNSDemand.loadCfg();
         return (CNSDemand.loadFolder() || []).map(t => ({
             id: t.id, planeId: t.planeId, planeName: t.planeName, battery: t.battery,
             originIdent: t.originIdent, originName: t.originName, originLat: t.originLat, originLon: t.originLon,
             destIdent: t.destIdent, destName: t.destName, destLat: t.destLat, destLon: t.destLon,
             stops: (t.stops || []).map(s => ({ ident: s.ident, name: s.name, lat: s.lat, lon: s.lon })),
             chargerId: t.chargerId, chargerName: t.chargerName, chargerPower: t.chargerPower,
+            ..._chargersAt(t, airports, cfgs),
             tripType: t.tripType, multiLeg: !!t.multiLeg, freqN: t.freqN, freqUnit: t.freqUnit,
             // Expected traffic: it lands here from somewhere unspecified, so there is no origin to print.
             ...(t.visit ? { tripType: 'visit', flownKm: +t.trainingRangeKm || 0, originIdent: '', originName: '', originLat: null, originLon: null } : {}),
@@ -57,5 +70,5 @@ window.CNSSpreadsheet = (function () {
         }
     }
 
-    return { export: exportXlsx };
+    return { export: exportXlsx, flights: _flightsFull };
 })();

@@ -15,6 +15,7 @@
   const hasBattery = p => +p.battery_kwh > 0 && +p.range_km > 0;
   const planes = () => UI.PLANES.filter(hasBattery);
   const planeOf = id => UI.PLANES.find(p => p.id === id);
+  const onSite = id => !!window.CNSSites && CNSSites.isSite(id);   // a charger that stands at the airport (sites.js)
   const visitsAt = ident => D().loadFolder().filter(t => t.visit && t.originIdent === ident);
   const num1 = v => v % 1 ? v.toFixed(1) : String(v);
   const perDay = t => +D().flightsPerDay(t) || 0;   // a number, whatever a stored trip holds
@@ -42,7 +43,8 @@
   }
   function makeTrip(ap, row, spread, id) {
     const p = planeOf(row.planeId), c = chargerFor(p) || {}, at = { Ident: ap.ident, Name: ap.name, Lat: +(ap.latitude_deg ?? ap.lat), Lon: +(ap.longitude_deg ?? ap.lon) };
-    const t = { id, visit: true, tripType: 'training', trainingRangeKm: row.km, spread, fleetMode: 'separate' };
+    const t = { id, visit: true, tripType: 'training', trainingRangeKm: row.km, spread, fleetMode: 'separate', rule: 'site' };   // on the chargers that stand here (demand.js)
+    if (row.at) t.chargerAt = { [ap.ident]: row.at };
     ['origin', 'dest'].forEach(k => Object.keys(at).forEach(f => { t[k + f] = at[f]; }));
     Object.assign(t, { planeId: p.id, planeName: p.name, planeSvg: p.svg, battery: p.battery_kwh, range_km: p.range_km, speed_kmh: p.speed_kmh,
       chargerId: c.id, chargerName: c.name, chargerPower: c.power_kw, freqN: row.n, freqUnit: row.per, multiLeg: false, stops: [] });
@@ -92,45 +94,58 @@
   // Steady landings make the queue grow evenly, so the longest wait tells about how many are short: that skips
   // most of the steps.
   const kw = id => +((window.CHARGERS_BY_ID || {})[id] || {}).power_kw || 0;
-  const plus = (ids, id, k) => { const i = ids.lastIndexOf(id) + 1; return [...ids.slice(0, i), ...new Array(k).fill(id), ...ids.slice(i)]; };
-  const minus = (ids, id) => { const i = ids.lastIndexOf(id); return ids.filter((_, j) => j !== i); };
+  const plus = (ids, id, k) => { const i = ids.lastIndexOf(id) + 1 || ids.length; return [...ids.slice(0, i), ...new Array(k).fill(id), ...ids.slice(i)]; };
+  const minus = (ids, id, k) => { const i = ids.lastIndexOf(id) + 1; return ids.filter((_, j) => j >= i || j < i - (k || 1)); };
   function dayAt(ident) {
-    const g = SC().runGlobal(), pool = g.pools[ident] || []; let maxWait = 0, queue = 0, end = 0, busy = 0, worst = null; const use = {};
+    const g = SC().runGlobal(), pool = g.pools[ident] || []; let maxWait = 0, queue = 0, end = 0, busy = 0, worst = null, slow = null, longest = 0; const use = {}, most = {}, cfg = D().loadCfg()[ident];
+    const tied = t => !!t.chargerOverride || (D().byRule(t) && D().chargerAt(t, ident, cfg).why === 'chosen');   // to a charger the user chose: another one is no help
     g.lanes.forEach(L => L.rotations.forEach(rot => rot.phases.forEach((ph, i) => { if (ph.kind !== 'charge' || ph.ident !== ident || !(ph.dur > 0)) return;
       const w = L.trip.visit ? ph.wait || 0 : ph.queue || 0;   // a route leaves later instead of waiting: its queue counts, as elsewhere
       queue += w; busy += ph.dur; end = Math.max(end, ph.start + ph.dur);
       const bays = ph.bays || (rot.plannedBays || [])[i] || [], at = Math.max(0, ...bays.map(b => (pool[b] || {}).power || 0));   // under a grid limit the plan holds the chargers
-      use[at] = (use[at] || 0) + ph.dur;
-      if (w > maxWait + 1e-6) { worst = { kw: at, spread: L.trip.visit ? L.trip.spread : null }; maxWait = w; } })));
-    if (!worst) { const k = Object.keys(use).sort((x, y) => use[y] / pool.filter(b => b.power === +y).length - use[x] / pool.filter(b => b.power === +x).length)[0]; worst = { kw: +k || 0, spread: null }; }   // nobody waits: the busiest kind
-    return { maxWait, queue, end, busy, worst, overflow: end > SC().DAY_END, peak: (SC().summary(ident).peakKw || 0) * (ST() ? ST().gridDemandFactor() : 1) };
+      use[at] = (use[at] || 0) + ph.dur; if (kw(L.trip.chargerId) <= at && !(most[at] && most[at].dur > ph.dur)) most[at] = { dur: ph.dur, L };
+      if (ph.dur > longest + 1e-6 && kw(L.trip.chargerId) > at && !tied(L.trip)) { slow = L.trip.chargerId; longest = ph.dur; }
+      if (w > maxWait + 1e-6) { worst = { kw: at, spread: L.trip.visit ? L.trip.spread : null, own: tied(L.trip) ? '' : L.trip.chargerId, plane: L.plane }; maxWait = w; } })));
+    if (!worst) { const k = Object.keys(use).sort((x, y) => use[y] / pool.filter(b => b.power === +y).length - use[x] / pool.filter(b => b.power === +x).length)[0], m = most[k]; worst = { kw: +k || 0, spread: null, own: m && m.L.trip.chargerId, plane: m && m.L.plane, auto: !!m && m.L.trip.spread === 'auto' }; }   // nobody waits: the busiest kind
+    return { maxWait, queue, end, busy, worst, slow, misfits: SC().misfitsAt(ident), overflow: end > SC().DAY_END, peak: (SC().summary(ident).peakKw || 0) * (ST() ? ST().gridDemandFactor() : 1) };
   }
   /** The search, one day at a time: it yields the chargers it wants tried and gets that day back (dayAt), so a busy
       airport can be worked out in slices. `late()` = time is up: it settles for what it knows. */
+  // What stands at the airport stays, and is often slow: whoever waits there waits for a large aircraft that charges for hours
+  // on a small charger. So next to it the search first adds the charger made for the aircraft with the longest charge (`slow`),
+  // then the one made for whoever still waits, and at the end takes away every added one that is not missed.
   function* search(a, lim, late) {
-    const cur = a.fleetIds, cols = new Map(), ok = c => c.maxWait <= lim && !c.overflow;
+    const cur = a.fleetIds, cols = new Map(), ok = c => c.maxWait <= lim && !c.overflow, sited = cur.some(onSite), count = (ids, id) => ids.filter(x => x === id).length;
     const own = new Set(a.trips.filter(t => t.visit).map(t => t.chargerId));   // also of a visit that is too far just now
-    const look = function* (ids) { return Object.assign({ n: ids.length, ids, now: ids.length === cur.length }, yield ids); };
+    const seen = new Map(), look = function* (ids) { const k = ids.join(); if (!seen.has(k)) seen.set(k, Object.assign({ n: ids.length, ids, now: ids.length === cur.length }, yield ids)); return seen.get(k); };
     const keep = c => { cols.set(c.n, c); return c; };
-    const more = (c, k) => { const id = c.ids.find(x => kw(x) === c.worst.kw) || c.ids[c.ids.length - 1], have = c.ids.filter(x => x === id).length, T = (SPREAD[c.worst.spread] || [])[2];
+    const made = c => (kw(c.worst.own) ? c.worst.own : [...own].filter(kw).sort((x, y) => kw(y) - kw(x))[0]);
+    const more = (c, k) => { const w = c.worst, slow = sited && c.slow; let id = slow || (sited && kw(w.own) ? w.own : '') || c.ids.find(x => kw(x) === w.kw) || c.ids[c.ids.length - 1]; if (onSite(id)) id = made(c) || id;
+      const have = sited ? c.ids.filter(x => kw(x) === w.kw && CNSSites.fits(w.plane, window.CHARGERS_BY_ID[x])).length : count(c.ids, id), T = slow ? 0 : (SPREAD[w.spread || (sited && w.auto && c.overflow ? 'auto' : '')] || [])[2];
       const over = c.overflow ? Math.max(0, c.end - SC().DAY_END) : 0, est = T ? Math.floor(have * (T + Math.max(c.maxWait, over)) / (T + (over ? 0 : lim))) - have : 1;
       return { id, ids: plus(c.ids, id, k || Math.max(1, Math.min(60, est))) }; };
-    const fewer = function* (c) { const tried = [];
-      for (const id of new Set(c.ids)) if (c.ids.length > 1 && !late() && (!own.has(id) || c.ids.filter(x => x === id).length > 1)) tried.push(yield* look(minus(c.ids, id)));
+    const spare = (c, id) => c.ids.length > 1 && !onSite(id) && (!own.has(id) || count(c.ids, id) > 1), added = (c, id) => count(c.ids, id) > count(cur, id);
+    const fewer = function* (c, may) { const tried = [];
+      for (const id of new Set(c.ids)) if (!late() && may(c, id)) tried.push(yield* look(minus(c.ids, id)));
       return tried.sort((x, y) => ok(y) - ok(x) || x.maxWait - y.maxWait || x.busy - y.busy)[0]; };
     let r = keep(yield* look(cur.slice()));
     if (!ok(r)) {
-      let last = null, idle = 0;   // idle: rounds that did not help. As many as there are kinds means more chargers are no answer (a grid limit)
-      for (let i = 0; i < 12 && !ok(r) && !late() && r.n < cur.length + 80 && idle <= new Set(cur).size; i++) { last = more(r); const q = keep(yield* look(last.ids)); idle = q.maxWait < r.maxWait - 1 || q.end < r.end - 1 ? 0 : idle + 1; r = q; }
-      while (ok(r) && !late() && r.n - 1 > cur.length && !cols.has(r.n - 1)) { const q = keep(yield* look(minus(r.ids, last.id))); if (!ok(q)) break; r = q; }
-    } else for (let i = 0; i < 8; i++) { const q = yield* fewer(r); if (!q) break; keep(q); if (!ok(q)) break; r = q; }
-    if (!cols.has(cur.length - 1)) { const q = yield* fewer(cols.get(cur.length)); if (q) keep(q); }
+      let last = null, idle = 0; const kinds = new Set(sited ? [...cur, ...a.trips.map(t => t.chargerId)] : cur).size;   // idle: rounds that did not help. As many as there are kinds means more chargers are no answer (a grid limit)
+      for (let i = 0; i < 12 && !ok(r) && !late() && r.n < cur.length + 80 && idle <= kinds; i++) { last = more(r); const q = keep(yield* look(last.ids)); idle = q.maxWait < r.maxWait - 1 || q.end < r.end - 1 ? 0 : idle + 1; r = q; }
+      // Of each added kind the fewest that will do, the small ones first; then one less of any kind is no longer enough.
+      if (sited) for (const id of [...new Set(r.ids)].filter(x => added(r, x)).sort((x, y) => kw(x) - kw(y))) for (let lo = count(cur, id), hi = count(r.ids, id); ok(r) && lo < hi && !late();) {
+        const mid = (lo + hi) >> 1, q = yield* look(minus(r.ids, id, hi - mid)); if (ok(q)) { r = keep(q); hi = mid; } else lo = mid + 1; }
+      while (sited && ok(r) && !late() && r.n - 1 > cur.length) { const q = yield* fewer(r, added); if (!q) break; keep(q); if (!ok(q)) break; r = q; }
+      if (sited && ok(r)) [...cols.keys()].filter(n => n > r.n).forEach(n => cols.delete(n));   // what was tried on the way up says nothing next to the answer
+      while (!sited && ok(r) && !late() && r.n - 1 > cur.length && !cols.has(r.n - 1)) { const q = keep(yield* look(minus(r.ids, last.id))); if (!ok(q)) break; r = q; }
+    } else for (let i = 0; i < 8; i++) { const q = yield* fewer(r, spare); if (!q) break; keep(q); if (!ok(q)) break; r = q; }
+    if (!cols.has(cur.length - 1)) { const q = yield* fewer(cols.get(cur.length), spare); if (q) keep(q); }
     if (ok(r) && !cols.has(r.n + 1) && (r.maxWait > 0.5 || cols.size < 2) && !late()) keep(yield* look(more(r, 1).ids));
     const rec = ok(r) ? r.n : null, pick = [cur.length, r.n, r.n - 1, r.n + 1, cur.length - 1, cur.length + 1].filter((n, i, l) => cols.has(n) && l.indexOf(n) === i).slice(0, 5);
     return { cols: pick.sort((x, y) => x - y).map(n => cols.get(n)), cur: cur.length, rec };
   }
   const _found = {}, _busy = {}, BUDGET = 6000;   // ms, for the busiest days
-  const sizeKey = lim => ['cns_folder', 'cns_airport_cfg', 'cns_schedule', ST() ? ST().KEY : ''].map(k => localStorage.getItem(k) || '').join('¦') + '¦' + lim;
+  const sizeKey = lim => ['cns_folder', 'cns_airport_cfg', 'cns_schedule', ST() ? ST().KEY : ''].map(k => localStorage.getItem(k) || '').join('¦') + '¦' + lim + (window.CNSSites ? '¦' + CNSSites.stamp() : '');
   /** { cols, cur, rec } for an airport with visits; null when there is nothing to size, { wait: true } while a busy
       day is still being worked out (after the render, which it must not hold up), with the last answer (`prev`, for
       `lim` minutes) so that the card keeps its height meanwhile. */
@@ -153,7 +168,9 @@
   // ---- the dialog ----
   let V = null, seq = 0;
   const newRow = (p, n) => ({ key: ++seq, id: null, planeId: p.id, n: n || 1, per: 'day', km: defaultKm(p) });
-  const rowsOf = ident => visitsAt(ident).map(t => ({ key: ++seq, id: t.id, planeId: UI.resolvePlaneId(t.planeId) || planes()[0].id, n: +t.freqN || 1, per: t.freqUnit === 'week' ? 'week' : 'day', km: +t.trainingRangeKm || 0 }));
+  /** The charger a saved visit was given here, at an airport that has its own: an older visit keeps the one it had. */
+  const givenAt = (t, ident) => !D().siteIds(ident, D().loadCfg()[ident]).length ? null : D().byRule(t) ? (t.chargerAt || {})[ident] : t.chargerId;
+  const rowsOf = ident => visitsAt(ident).map(t => ({ key: ++seq, id: t.id, at: givenAt(t, ident), planeId: UI.resolvePlaneId(t.planeId) || planes()[0].id, n: +t.freqN || 1, per: t.freqUnit === 'week' ? 'week' : 'day', km: +t.trainingRangeKm || 0 }));
   /** The palette's way in: the isolated airport, when there is one. */
   const openHere = () => open(S.filter && D().computeAirports()[S.filter] ? S.filter : '');
   /** Open the dialog for an airport (its visits, when it has them) or for one still to pick. */
@@ -164,7 +181,7 @@
     UI.modal.open(`<form class="vis" id="visForm" novalidate><div class="mh"><h3>Expected traffic</h3><button type="button" class="tb icon" data-modal="close" aria-label="Close"><svg class="ic"><use href="#i-x"/></svg></button></div>
       <div class="mb"><p class="vis-intro">How many aircraft land here, without planning their routes. Each one lands, charges to full and leaves.</p>
       <div class="fld vis-ap"><label class="cap" for="visAp">Airport</label><input id="visAp" type="text" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="visAc" aria-autocomplete="list" placeholder="Name, city or code" value="${esc(ap ? ap.name : '')}"><span class="icao" id="visIcao">${esc(ap ? ap.ident : '')}</span><div class="ac" id="visAc" role="listbox" aria-label="Airports"></div></div>
-      <div class="hint" id="visNote"></div>
+      <div class="hint" id="visNote"></div><div class="hint num" id="visCh" aria-live="polite"></div>
       <table class="tbl vis-t"><thead><tr><th>Aircraft</th><th class="r">Visits</th><th class="r">Flown before<br>landing</th><th class="r">Energy<br>per visit<span id="visGrid"></span></th><th class="r">Battery<br>on arrival</th><th><span class="sr">Remove</span></th></tr></thead><tbody id="visRows"></tbody></table>
       <div class="vis-more"><button type="button" class="lnk" data-vis="add">+ Add aircraft</button><button type="button" class="lnk" data-vis="example" id="visEx">Example mix</button></div>
       <div class="hint">The distance starts at about 60&nbsp;% of what the aircraft can fly on one charge. That is an assumption: change it if you know better.<span id="visWind"></span></div>
@@ -207,10 +224,24 @@
     const had = V.ap ? visitsAt(V.ap.ident).length : 0, q = fmt.parts(kwh, 'Wh'), go = $('#visGo');
     $('#visN').textContent = num1(+n.toFixed(1)); $('#visE').innerHTML = `${q.n}<small>${q.u}</small>`; $('#visEcap').textContent = 'Energy / day' + (gm > 1 ? ' (grid)' : ''); $('#visGrid').textContent = gm > 1 ? ' (grid)' : '';
     $$('#visForm [data-vis=spread]').forEach(b => { const on = b.dataset.v === V.spread; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); $('#visSp').textContent = SPREAD[V.spread][1];
-    $('#visEx').hidden = !V.fresh; V.bad = bad;
+    $('#visEx').hidden = !V.fresh; V.bad = bad; $('#visCh').innerHTML = chargersHtml();
     const why = !V.ap ? 'Pick an airport' : !V.rows.length && !had ? 'Add an aircraft' : '';   // the reason sits on the button, as on Simulate
     go.disabled = !!why || bad > 0; go.textContent = why || (!V.rows.length ? 'Remove the visits' : had ? 'Update' : 'Add to network');
   }
+  /** Which chargers this traffic will use at the airport, and where they come from; a plug that does not fit is said too. */
+  function chargersHtml() {
+    if (!V.ap || !V.rows.length) return '';
+    const id = V.ap.ident, cfg = D().loadCfg()[id] || {}, at = D().computeAirports()[id], flights = at ? at.contribs.filter(c => !c.t.visit) : [], ap = `<b>${esc(id)}</b>`;
+    const mine = V.rows.map((r, i) => makeTrip(V.ap, asRow(r), V.spread, 'x' + i)), ids = D().fleetIds(id, [...flights, ...mine.map(t => ({ t }))], cfg), here = ids.filter(onSite), rest = ids.filter(x => !onSite(x));
+    const list = l => [...new Set(l)].map(x => `${l.filter(y => y === x).length} × ${esc((window.CHARGERS_BY_ID[x] || {}).name || x)}`).join(', ');
+    const said = (cfg.chargers || []).length ? `Chargers at ${ap}, as set on its card: ${list(ids)}.`
+      : here.length ? `On site at ${ap}: ${UI.nb(CNSSites.text(here))}.${rest.length ? ` Also there, chosen earlier: ${list(rest)}.` : ''}`
+      : `${window.CNSSites && CNSSites.building(id) ? `The aircraft chargers at ${ap} are under construction` : cfg.site && window.CNSSites && CNSSites.idsAt(id).length ? `No charger was known at ${ap} when the link was made` : `No charger is known at ${ap}`}. Assumed: ${list(ids)}.`;
+    const bad = [...new Set(mine.filter(t => t.feasible !== false).map(t => t.planeId))].map(planeOf).filter(p => ids.length && here.length && !ids.some(x => CNSSites.fits(p, window.CHARGERS_BY_ID[x])));
+    return said + bad.map(p => `<div class="os-warn">${esc(CNSSites.clash([{ ident: id, id: CNSSites.best(p, here) }], p, UI.planeShort(p.name), 'change the chargers on the airport card'))}</div>`).join('');
+  }
+  /** The row as it is saved: the charger it was given belongs to the airport and the aircraft it was given for. */
+  const asRow = r => (V.from === V.ap.ident ? r : { ...r, at: null });
   function note() { const old = V.ap ? visitsAt(V.ap.ident) : [], other = old.length && V.from !== V.ap.ident; $('#visNote').textContent = other ? `${V.ap.ident} already has expected traffic (${tally(old, old.reduce((s, t) => s + perDay(t), 0))}). Saving replaces it.` : ''; }
   // the airport field: the same search as the planner's
   function suggest(list, hl) {
@@ -230,7 +261,7 @@
     if (!V || !V.ap || V.bad) return;
     const ap = V.ap, folder = D().loadFolder(), old = folder.filter(t => t.visit && t.originIdent === ap.ident), sched0 = localStorage.getItem(SCHED), drawer = $('#drawer');
     const back = { folder, sched: sched0, mode: S.mode, filter: S.filter, openAp: S.openAp, open: drawer.classList.contains('open') };
-    const stamp = Date.now().toString(36), made = V.rows.map((r, i) => { const was = old.find(t => t.id === r.id), t = makeTrip(ap, r, V.spread, was ? was.id : `v${stamp}${i}`); if (was && was.chargerOverride && was.planeId === t.planeId) t.chargerOverride = was.chargerOverride; return t; });
+    const stamp = Date.now().toString(36), made = V.rows.map((r, i) => { const was = old.find(t => t.id === r.id), t = makeTrip(ap, asRow(r), V.spread, was ? was.id : `v${stamp}${i}`); if (was && was.chargerOverride && was.planeId === t.planeId) t.chargerOverride = was.chargerOverride; return t; });
     // Landings moved by hand stay, unless the spread was chosen (again) or the number changed (the scheduler sees that).
     const sched = CNSState.getJSON(SCHED, {}) || {}; old.forEach(t => { const m = made.find(x => x.id === t.id); if (!m || V.again || m.spread !== t.spread) delete sched[t.id]; }); CNSState.setJSON(SCHED, sched);
     const at = old.length ? folder.indexOf(old[0]) : folder.length, rest = folder.filter(t => !old.includes(t)); rest.splice(Math.min(at, rest.length), 0, ...made);
@@ -262,7 +293,7 @@
       const r = rowAt(e.target), f = e.target.dataset.f; if (!r || f === 'plane') return;
       V.fresh = false; if (f === 'n') r.n = e.target.value === '' ? 0 : +e.target.value; if (f === 'km') r.km = Math.max(0, +e.target.value || 0) / fmt.km(1); calc(); });
     document.addEventListener('change', e => { const r = V && e.target.dataset && e.target.dataset.f === 'plane' ? rowAt(e.target) : null; if (!r) return;
-      r.planeId = e.target.value; r.km = defaultKm(planeOf(r.planeId)); V.fresh = false; drawRows(); rowEl(r).querySelector('select').focus(); });   // another aircraft, another distance
+      r.planeId = e.target.value; r.at = null; r.km = defaultKm(planeOf(r.planeId)); V.fresh = false; drawRows(); rowEl(r).querySelector('select').focus(); });   // another aircraft, another distance
     document.addEventListener('submit', e => { if (e.target.id !== 'visForm') return; e.preventDefault(); save(); });
     document.addEventListener('mousedown', e => { if (!V) return; const b = e.target.closest('#visAc button'); if (b) { e.preventDefault(); pick(UI.byId()[b.dataset.id]); } else if ($('#visAc') && !e.target.closest('.vis-ap')) suggest([]); });
     document.addEventListener('keydown', e => { if (!V || e.target.id !== 'visAp') return; const n = (V.list || []).length, open = n && $('#visAc').classList.contains('open');
@@ -272,5 +303,8 @@
     document.addEventListener('focusout', e => { if (e.target.id === 'visAp') setTimeout(() => { if (V && $('#visAc') && document.activeElement !== e.target) suggest([]); }, 150); });
   }
 
-  UI.visits = { open, openHere, paneHtml, sizing, fleetText, tally, counts, unit, tooFarNote, rowText, restored, only, addHtml, chargerFor, defaultKm, reachKm, makeTrip, planeLabel, SPREAD };
+  /** The chargers on site changed (ui/onsite.js) while the dialog is open. */
+  const moved = () => { if (V && $('#visCh')) $('#visCh').innerHTML = chargersHtml(); };
+
+  UI.visits = { moved, open, openHere, paneHtml, sizing, fleetText, tally, counts, unit, tooFarNote, rowText, restored, only, addHtml, chargerFor, defaultKm, reachKm, makeTrip, planeLabel, SPREAD };
 })();

@@ -116,12 +116,9 @@ ${refs.map(w => `<route-point>${el('waypoint-identifier', w.id)}${el('waypoint-t
   }
 
   // ---- the charging airports ----
-  /** The plugs without those the catalog knows to serve something else (airport vehicles, cars): a pilot reads every
-      plug in the file as one for the aircraft. */
-  function forAircraft(x) {
-    const other = new Set(); ((x.live || {}).locations || []).forEach(l => Object.values(l.chargers || {}).forEach(c => { if (c.label && (c.use || l.use) !== 'aircraft') other.add(c.label); }));
-    return (x.plugs || []).filter(p => !other.has(p.label));
-  }
+  /** The plugs without those the catalog knows to serve something else (airport vehicles, cars; sites.js): a pilot reads
+      every plug in the file as one for the aircraft. */
+  const forAircraft = x => (x.plugs || []).filter(p => window.CNSSites.useOf(x, p) === 'aircraft');
   /** The NRG2FLY sites that are on the map, from /api/airport-chargers and the airport index, by code. */
   function sites(assets, byIdent) {
     return Object.values(assets || {}).map(x => { const a = x && (byIdent || {})[x.icao]; if (!a) return null;

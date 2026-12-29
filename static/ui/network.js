@@ -31,10 +31,10 @@
   // ---- per-airport numbers, exactly like the classic card ----
   // Charger-fleet plan peak — the classic's fallback (index.html:5656) for airports the DES gives no charge
   // phase (multi-leg-only traffic): a sensible upper bound so the card stays meaningful instead of reading 0.
-  function planPeak(fleet, contribs, energyOf) {
+  function planPeak(fleet, contribs, energyOf, ident, cfg) {
     if (!window.CNSCharging || !CNSCharging.planCharging || !fleet.length || !contribs.length) return 0;
     const list = contribs.map(c => ({ name: c.t.planeName, energy: c.t.feasible === false ? 0 : energyOf(c), size: CNSDemand.batteryOf(c.t),
-      forcedChargerId: c.t.chargerOverride, nChargers: (window.CNSFlight && CNSFlight.nChargers) ? CNSFlight.nChargers(cat(c.t.planeId) || c.t) : 1 }));
+      forcedChargerId: c.t.chargerOverride || (D().byRule(c.t) && fleet.some(f => f.site) ? D().chargerAt(c.t, ident, cfg).id : undefined), nChargers: (window.CNSFlight && CNSFlight.nChargers) ? CNSFlight.nChargers(cat(c.t.planeId) || c.t) : 1 }));
     try { return CNSCharging.planCharging(fleet, list).peakPower || 0; } catch (e) { return 0; }
   }
   function rows() {
@@ -51,10 +51,10 @@
       const trips = []; a.contribs.forEach(c => { if (!trips.includes(c.t)) trips.push(c.t); });
       const flights = a.contribs.reduce((s, c) => s + perDay(c.t), 0);
       const kwhAircraft = a.contribs.reduce((s, c) => s + energyOf(c) * perDay(c.t), 0);
-      const fleetIds = (cfg.chargers && cfg.chargers.length) ? cfg.chargers : (D().defaultChargerFleet ? D().defaultChargerFleet(a.contribs) : []);
+      const fleetIds = D().fleetIds(a.ident, a.contribs, cfg);
       const fleet = fleetIds.map(id => window.CHARGERS_BY_ID[id]).filter(Boolean);
       const sum = (SC() && SC().summary) ? SC().summary(a.ident) : {};
-      const peakKw = sum.peakKw || (sum.chargeMin > 0 ? 0 : planPeak(fleet, a.contribs, energyOf));   // charges without any power (0 kW all day) are no missing charges
+      const peakKw = sum.peakKw || (sum.chargeMin > 0 ? 0 : planPeak(fleet, a.contribs, energyOf, a.ident, cfg));   // charges without any power (0 kW all day) are no missing charges
       // Grid side (charger losses included) is what the classic card prints for energy AND peak; revenue is
       // priced on the CHARGED (aircraft-side) kWh, so both figures travel with the row.
       return { ident: a.ident, name: a.name, contribs: a.contribs, trips, flights, kwh: kwhAircraft * gm, kwhAircraft, gridMul: gm, fleetIds, fleet, cfg, targetSoc: D().targetSocFromCfg ? D().targetSocFromCfg(cfg) : null, peakKw, peak: peakKw * gm, overflow: !!sum.overflow, chargeMin: sum.chargeMin || 0, latestEnd: sum.latestEnd || 0 };
@@ -71,15 +71,48 @@
   function waitsAt(ident) {
     const g = SC().runGlobal(); let maxWait = 0, queue = 0, queued = 0;
     g.lanes.forEach(L => L.rotations.forEach(rot => rot.phases.forEach(ph => { if (ph.kind === 'charge' && ph.ident === ident && ph.queue > 0) { maxWait = Math.max(maxWait, ph.queue); queue += ph.queue; queued++; } })));
-    const sm = SC().summary(ident); return { maxWait, queue, queued, peak: (sm.peakKw || 0) * gridMul(), overflow: !!sm.overflow };
+    const sm = SC().summary(ident); return { maxWait, queue, queued, misfits: SC().misfitsAt(ident), peak: (sm.peakKw || 0) * gridMul(), overflow: !!sm.overflow };
   }
+  // ---- the chargers at an airport: what stands there, and what was added to it ----
+  const isSite = id => !!window.CNSSites && CNSSites.isSite(id), siteOf = a => D().siteIds(a.ident, a.cfg);
+  const sameList = (x, y) => x.slice().sort().join() === y.slice().sort().join();
+  /** One more charger at an airport: the last one again; next to chargers on site, which cannot be ordered twice, the one
+      made for the largest aircraft that charges here. */
+  function oneMore(a) {
+    const last = a.fleetIds[a.fleetIds.length - 1], kw = id => +(window.CHARGERS_BY_ID[id] || {}).power_kw || 0; if (last && !isSite(last)) return last;
+    const here = a.trips.filter(t => D().chargingAt(t).includes(a.ident));   // one that only departs charges somewhere else
+    return (here.length ? here : a.trips).map(t => t.chargerId).filter(kw).sort((x, y) => kw(y) - kw(x))[0] || (UI.CHARGERS[0] && UI.CHARGERS[0].id);
+  }
+  /** Next to the heading Chargers: where the list comes from, and the way back to what is on site. */
+  function fleetNote(a) {
+    const site = siteOf(a), own = (a.cfg.chargers || []).length > 0, more = a.fleetIds.filter(id => !isSite(id)), back = l => `<button class="lnk" data-act="fleetSite" data-ap="${esc(a.ident)}">${l}</button>`;
+    const older = more.some(id => a.trips.some(t => !D().byRule(t) && t.chargerId === id)), on = a.cfg.site && !sameList(a.cfg.site, CNSSites.idsAt(a.ident)) ? 'On site, as in the link' : 'On site today';
+    const [text, link] = own ? (a.cfg.by === 'scenario' ? ['From the scenario', 'Use what is on site'] : ['Changed by you', 'Back to what is on site'])
+      : !site.length ? [window.CNSSites && CNSSites.building(a.ident) ? 'Assumed: aircraft chargers under construction' : 'Assumed']
+      : more.length === a.fleetIds.length ? ['From an earlier plan', 'Use what is on site'] : older ? [on + ', and from an earlier plan', 'Use what is on site'] : [on + (more.length ? ', and chosen for flights' : '')];
+    return `<span class="os-src">${text}${link && site.length ? ' ' + back(link) : ''}</span>`;
+  }
+  /** Opened from a link while something else stands there now: said once, with the way to today's chargers. */
+  function fleetNow(a) {
+    const now = window.CNSSites ? CNSSites.idsAt(a.ident) : []; if (!a.cfg.site || sameList(a.cfg.site, now) || !(a.fleetIds.some(isSite) || (!a.cfg.site.length && !(a.cfg.chargers || []).length))) return '';
+    return `<div class="os-now num">${now.length ? `There now: ${UI.nb(CNSSites.text(now))}.` : 'No charger is known there now.'} <button class="lnk" data-act="fleetNow" data-ap="${esc(a.ident)}">${now.length ? 'Use what stands there now' : 'Leave it out'}</button></div>`;
+  }
+  /** Under the chargers: a plug that does not go on an aircraft the day charges here. */
+  const clashHtml = a => (SC() && SC().misfitsAt ? SC().misfitsAt(a.ident) : []).map(m => `<div class="os-warn">${esc(CNSSites.clash(m.ids.map(id => ({ ident: a.ident, id })), m.plane, UI.planeShort(m.name), 'add another charger'))}</div>`).join('');
+  /** Save a list made by hand; one that is again what stands there is no change. */
+  function setFleet(ap, ids) {
+    const a = rows().find(x => x.ident === ap), dflt = D().defaultChargerFleet(a.contribs, ap, a.cfg), back = dflt.some(isSite) && sameList(ids, dflt);
+    cfgPatch(ap, back ? { chargers: undefined } : { chargers: ids, by: undefined });
+  }
+  const undoCfg = prev => ({ label: 'Undo', run: () => { D().saveCfg(prev); UI.folderChanged(); UI.render(); } });
+
   const _size = {};
   function sizing(a) {
     if (!SC() || !SC().whatIfChargers || !a.fleetIds.length) return null;
-    const key = ['cns_folder', 'cns_airport_cfg', 'cns_schedule', ST() ? ST().KEY : ''].map(k => localStorage.getItem(k) || '').join('¦') + '¦' + a.ident;
+    const key = ['cns_folder', 'cns_airport_cfg', 'cns_schedule', ST() ? ST().KEY : ''].map(k => localStorage.getItem(k) || '').join('¦') + '¦' + a.ident + (window.CNSSites ? '¦' + CNSSites.stamp() : '');
     if (_size[a.ident] && _size[a.ident].key === key) return _size[a.ident].v;
-    const cur = a.fleetIds.length, lo = Math.max(1, cur - 1);
-    const idsFor = n => { const ids = a.fleetIds.slice(0, n); while (ids.length < n) ids.push(ids[ids.length - 1]); return ids; };   // more = the last charger again, like "+ Add charger"
+    const cur = a.fleetIds.length, lo = a.fleetIds.some(isSite) ? cur : Math.max(1, cur - 1);   // what stands there stays
+    const idsFor = n => { const ids = a.fleetIds.slice(0, n); while (ids.length < n) ids.push(oneMore(a)); return ids; };   // more = the same as "+ Add charger"
     const cols = [];
     for (let n = lo; n < lo + 5; n++) { const ids = idsFor(n); cols.push(Object.assign({ n, ids, now: n === cur }, n === cur ? waitsAt(a.ident) : SC().whatIfChargers(a.ident, ids, () => waitsAt(a.ident)))); }
     const v = { cols, cur }; _size[a.ident] = { key, v }; return v;
@@ -93,17 +126,23 @@
     if (!z) return `<div class="size"><span class="cap">Chargers needed</span><div class="hint">Working out how many chargers this traffic needs…</div></div>`;
     const wait = own ? 'wait' : 'delay', rec = (vis ? z.cols.find(c => c.n === z.rec) : z.cols.find(c => c.maxWait <= lim)) || null, now = z.cols.find(c => c.now), last = z.cols[z.cols.length - 1];
     const pk = fmt.prefixFor(z.cols.map(c => c.peak)), pkOf = c => fmt.as(c.peak, pk, 'W');
+    const endOf = c => { const m = Math.round(c.end), days = Math.floor(m / 1440); return clockOf(m - days * 1440) + (days ? `&nbsp;+${days}` : ''); };   // a slow charge can end the next day, or later
     const cls = c => `${c.now ? ' now' : ''}${rec && c.n === rec.n ? ' rec' : ''}`;
     const row = (label, f) => `<tr><td>${label}</td>${z.cols.map(c => `<td class="r num${cls(c)}">${f(c)}</td>`).join('')}</tr>`;
-    const msg = !rec ? `Even ${last.n} chargers leave a ${wait} of ${hm(last.maxWait)}&nbsp;h: spread the ${own ? 'landings' : vis ? 'flights' : 'departures'} or ${vis && +(a.cfg || {}).gridLimitKw > 0 ? 'raise the grid limit' : 'use a faster charger'}.`
-      : rec.n === z.cur ? `The ${z.cur} charger${z.cur === 1 ? '' : 's'} here keep${z.cur === 1 && vis ? 's' : ''} the longest ${wait} under ${lim}&nbsp;min.`
+    // Next to chargers on site the answer is what to add; what stands there stays.
+    const left = a.fleetIds.slice(), plus = rec && left.some(isSite) ? rec.ids.filter(id => { const i = left.indexOf(id); if (i >= 0) left.splice(i, 1); return i < 0; }) : [];
+    const kwOf = id => +(window.CHARGERS_BY_ID[id] || {}).power_kw || 0, added = [...new Set(plus)].sort((x, y) => kwOf(y) - kwOf(x)).map(id => `${plus.filter(x => x === id).length}&nbsp;×&nbsp;${esc((window.CHARGERS_BY_ID[id] || {}).name || id)}`).join(', ').replace(/, ([^,]*)$/, ' and $1');
+    const unfit = rec && rec.misfits && rec.misfits.length ? `, but the plug does not fit the ${rec.misfits.map(m => esc(UI.planeShort(m.name))).join(' and the ')}` : '';
+    const msg = !rec ? `Even ${last.maxWait <= lim && last.overflow ? `with ${last.n} chargers the last charge ends at ${endOf(last)}, past 23:00` : `${last.n} chargers leave a ${wait} of ${hm(last.maxWait)}&nbsp;h`}: spread the ${own ? 'landings' : vis ? 'flights' : 'departures'} or ${vis && +(a.cfg || {}).gridLimitKw > 0 ? 'raise the grid limit' : 'use a faster charger'}.`
+      : rec.n === z.cur ? `The ${z.cur} charger${z.cur === 1 ? '' : 's'} here keep${z.cur === 1 && vis ? 's' : ''} the longest ${wait} under ${lim}&nbsp;min${unfit}.`
+      : added && rec.n > z.cur ? `Add ${added}: ${now && now.maxWait <= lim && rec.end ? `the last charge then ends at ${endOf(rec)}, not at ${endOf(now)},` : `the longest ${wait} stays under ${lim}&nbsp;min (${hm(rec.maxWait)}&nbsp;h)`} at a ${pkOf(rec).n}&nbsp;${pkOf(rec).u} peak.`
       : rec.n > z.cur ? `${rec.n} chargers keep the longest ${wait} under ${lim}&nbsp;min (${hm(rec.maxWait)}&nbsp;h) at a ${pkOf(rec).n}&nbsp;${pkOf(rec).u} peak.`
-      : `${rec.n} charger${rec.n === 1 ? '' : 's'} would already keep the longest ${wait} under ${lim}&nbsp;min.`;
-    const kinds = vis && rec ? UI.visits.fleetText(rec.ids) : '';
+      : `${rec.n} charger${rec.n === 1 ? '' : 's'} would already keep the longest ${wait} under ${lim}&nbsp;min${unfit}.`;
+    const kinds = vis && rec && !added ? UI.visits.fleetText(rec.ids) : '';
     return `${now && now.maxWait > lim ? `<div class="alert${busy ? ' wait' : ''}">Aircraft ${own ? 'wait' : vis ? 'wait or leave' : 'delayed'} up to ${hm(now.maxWait)}&nbsp;h ${own ? 'for a charger here' : vis ? 'later: no charger is free' : 'by the chargers here'}.</div>` : ''}
       <div class="size${busy ? ' wait" aria-busy="true' : ''}"><div class="lbl"><span class="cap">Chargers needed</span>${busy ? '<span class="hint">updating…</span>' : ''}<span class="hint" style="margin:0">longest ${wait} under <select class="sel" data-act="waitOk">${[5, 10, 15, 30, 60].map(v => `<option value="${v}" ${v === ask ? 'selected' : ''}>${v} min</option>`).join('')}</select></span></div>
       <table class="tbl"><tr><th>Chargers</th>${z.cols.map(c => `<th class="r${cls(c)}">${c.n}${c.now ? ' now' : ''}</th>`).join('')}</tr>
-        ${row('Longest ' + wait, c => hm(c.maxWait))}${row(own ? 'Wait per day' : 'Delay per day', c => hm(c.queue))}${vis ? row('Last charge ends', c => clockOf(c.end)) : ''}${row(`Peak load, <span class="u">${pk}W</span>`, c => pkOf(c).n)}</table>
+        ${row('Longest ' + wait, c => hm(c.maxWait))}${row(own ? 'Wait per day' : 'Delay per day', c => hm(c.queue))}${vis ? row('Last charge ends', endOf) : ''}${row(`Peak load, <span class="u">${pk}W</span>`, c => pkOf(c).n)}</table>
       <div class="size-rec"><span>${msg}${kinds ? `<small>${kinds}</small>` : ''}</span>${rec && rec.n !== z.cur ? `<button class="btn sm p"${busy ? ' disabled' : ''} data-act="useN" data-ap="${esc(a.ident)}" data-ids="${esc(rec.ids.join(','))}">Use ${rec.n}</button>` : ''}</div></div>`;
   }
   const waitTag = a => { if (!SC()) return ''; const w = waitsAt(a.ident); return w.maxWait > (S.waitOk || 15) ? ` · <span style="color:var(--danger)">delays up to ${hm(w.maxWait)}&nbsp;h</span>` : ''; };
@@ -113,7 +152,7 @@
     // Revenue is priced per CHARGED kWh (aircraft side, classic index.html:5708); energy is grid side.
     const rev = revOf(a);   // per day; the year sits under it, like energy (audit T8)
     const grid = a.gridMul > 1 ? ' (grid)' : '';
-    const opts = UI.CHARGERS.slice().sort((x, y) => y.power_kw - x.power_kw);
+    const opts = [...[...new Set([...siteOf(a), ...a.fleetIds.filter(isSite)])].map(id => CNSSites.entry(id)), ...UI.CHARGERS.slice().sort((x, y) => y.power_kw - x.power_kw)];
     const socPct = a.targetSoc != null ? Math.round(a.targetSoc * 100) : null;
     return `<div class="pane">
       <div class="tiles3"><div><div class="cap">Revenue</div><div class="v num">€${Math.round(rev).toLocaleString('en')}<small>/ day</small></div><div class="s num">${UI.weather.perYear(`€${Math.round(rev * YEAR_DAYS).toLocaleString('en')} / year`)}</div></div>
@@ -122,9 +161,9 @@
       ${a.overflow ? `<div class="alert">${UI.visits.only(a.trips) ? 'Visits' : 'Rotations'} run past 23:00 at this airport. ${UI.windows && UI.windows.slows(a.ident) ? 'Allow more power in the time windows' : 'Add a charger'} or spread the ${UI.visits.only(a.trips) ? 'landings' : 'flights'}.</div>` : ''}
       ${UI.visits.paneHtml(a, R)}
       ${UI.PROTO || hasVisits(a) ? sizingHtml(a) : ''}
-      <div class="lbl" style="margin-top:10px"><span class="cap">Chargers</span><button class="lnk" data-act="fleetAdd" data-ap="${esc(a.ident)}">+ Add charger</button></div>
+      <div class="lbl" style="margin-top:10px"><span class="os-h"><span class="cap">Chargers</span>${fleetNote(a)}</span><button class="lnk" data-act="fleetAdd" data-ap="${esc(a.ident)}">+ Add charger</button></div>
       <div class="fleet">${a.fleetIds.map((id, i) => `<span class="slot"><select class="sel" data-act="fleetSel" data-ap="${esc(a.ident)}" data-i="${i}">${opts.map(c => `<option value="${esc(c.id)}" ${c.id === id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>${a.fleetIds.length > 1 ? `<button class="rm" data-act="fleetRm" data-ap="${esc(a.ident)}" data-i="${i}" title="Remove"><svg class="ic"><use href="#i-x"/></svg></button>` : ''}</span>`).join('')}</div>
-      ${UI.live && UI.live.paneHtml ? UI.live.paneHtml(a.ident) : ''}
+      ${clashHtml(a)}${fleetNow(a)}${UI.live && UI.live.paneHtml ? UI.live.paneHtml(a.ident) : ''}
       ${gridLimitHtml(a)}
       ${UI.windows && UI.windows.paneHtml ? UI.windows.paneHtml(a) : ''}
       <div class="lbl" style="margin-top:10px"><span class="cap">Charge target</span><button class="chip" data-act="socToggle" data-ap="${esc(a.ident)}">${socPct == null ? 'auto' : 'at least ' + socPct + ' %'}</button></div>
@@ -250,11 +289,13 @@
         if (!UI.PLANES.some(p => p.id === planeId)) { fails.push(`${o}→${d}: aircraft "${pl}" is not in the catalog`); continue; }
         S.origin = by[o]; S.dest = by[d]; S.stops = []; S.planeId = planeId;
         const dc = UI.plane().default_charger_id; if (dc && UI.CHARGERS.find(c => c.id === dc)) S.chargerId = dc;
-        S.freq = fr; S.per = per; S.trip = tr; S.blacklist.clear(); S.result = null; S.err = '';
+        S.freq = fr; S.per = per; S.trip = tr; S.blacklist.clear(); S.result = null; S.err = ''; S.chargerAt = {}; S.siteAs = {};
         await UI.plan.simulate();
-        if (S.result) UI.plan.addToNetwork(); else fails.push(`${o}→${d} ${planeId}: ${S.err || 'no result'}`);
+        if (S.result) UI.plan.addToNetwork({ scenario: true }); else fails.push(`${o}→${d} ${planeId}: ${S.err || 'no result'}`);
       }
     } finally { UI.render = _render; UI.map.fitNet = _fit; UI.map.drawNet = _drawNet; UI.map.drawRoute = _drawRoute; UI.map.ensureRouteVisible = _ensure; }
+    // A scenario shows a future network: what stands at its airports today has no part in it, so those keep their own list.
+    const own = D().loadCfg(); Object.values(D().computeAirports()).filter(a => D().siteIds(a.ident).length).forEach(a => { own[a.ident] = { ...own[a.ident], chargers: D().fleetIds(a.ident, a.contribs, own[a.ident]), by: 'scenario' }; }); D().saveCfg(own);
     UI.plan.resetForm(); if (sc.focus) S.openAp = { [sc.focus]: true };
     // Open the timeline BEFORE Network mode fits the map, so the fit knows the drawer's height and
     // nothing lands behind it (fitting first framed the network, then the drawer covered half of it).
@@ -285,9 +326,11 @@
       case 'pdf': UI.report && UI.report.pick(); break;
       case 'focus': S.filter = t.dataset.ap || ''; S.openAp = S.filter ? { [S.filter]: true } : {};   // back to all airports: no row stays open, no network stays lit
         if (S.mode !== 'network') { UI.setMode('network'); } else { UI.render(); UI.map.drawNet(); UI.map.fitNet(); } break;
-      case 'fleetAdd': { const ids = fleetOf(t.dataset.ap); ids.push(ids[ids.length - 1] || (UI.CHARGERS[0] && UI.CHARGERS[0].id)); cfgPatch(t.dataset.ap, { chargers: ids }); break; }
-      case 'fleetRm': { const ids = fleetOf(t.dataset.ap); ids.splice(+t.dataset.i, 1); cfgPatch(t.dataset.ap, { chargers: ids }); break; }
-      case 'useN': cfgPatch(t.dataset.ap, { chargers: t.dataset.ids.split(',') }); UI.toast(`${t.dataset.ap}: ${t.dataset.ids.split(',').length} chargers`); break;
+      case 'fleetAdd': { const a = rows().find(x => x.ident === t.dataset.ap); setFleet(a.ident, [...a.fleetIds, oneMore(a)]); break; }
+      case 'fleetRm': { const ids = fleetOf(t.dataset.ap); ids.splice(+t.dataset.i, 1); setFleet(t.dataset.ap, ids); break; }
+      case 'fleetSite': { const a = rows().find(x => x.ident === t.dataset.ap), prev = D().loadCfg(); cfgPatch(a.ident, { chargers: undefined, by: a.trips.every(D().byRule) ? undefined : 'site' }); UI.toast(`${a.ident}: back to what is on site`, undoCfg(prev)); break; }
+      case 'fleetNow': { const prev = D().loadCfg(); cfgPatch(t.dataset.ap, { site: undefined }); UI.toast(`${t.dataset.ap}: the chargers that stand there now`, undoCfg(prev)); break; }
+      case 'useN': setFleet(t.dataset.ap, t.dataset.ids.split(',')); UI.toast(`${t.dataset.ap}: ${t.dataset.ids.split(',').length} chargers`); break;
       case 'socToggle': S.socOpen[t.dataset.ap] = !S.socOpen[t.dataset.ap]; UI.render(); break;
       case 'openTrip': UI.plan.openTrip(t.dataset.id); break;
       case 'tripUnit': D().updateTrip(t.dataset.id, { freqUnit: t.dataset.v }); UI.folderChanged(); UI.render(); break;
@@ -298,7 +341,7 @@
   document.addEventListener('change', e => { const t = e.target; if (!t.dataset) return;
     if (t.dataset.act === 'filter') { S.filter = t.value; if (!S.filter) S.openAp = {}; UI.render(); UI.map.drawNet(); UI.map.fitNet(); }
     if (t.dataset.act === 'waitOk') { S.waitOk = +t.value; UI.windows.redraw(); }
-    if (t.dataset.act === 'fleetSel') { const ids = fleetOf(t.dataset.ap); ids[+t.dataset.i] = t.value; cfgPatch(t.dataset.ap, { chargers: ids }); }
+    if (t.dataset.act === 'fleetSel') { const ids = fleetOf(t.dataset.ap); ids[+t.dataset.i] = t.value; setFleet(t.dataset.ap, ids); }
     if (t.dataset.act === 'socMode') { if (t.value === 'auto') { const c = D().loadCfg(); c[t.dataset.ap] = Object.assign({}, c[t.dataset.ap] || {}); delete c[t.dataset.ap].targetDepartureSoc; delete c[t.dataset.ap].fullCharge; D().saveCfg(c); UI.folderChanged(); UI.render(); } else { const sl = $(`[data-act=socSlider][data-ap="${t.dataset.ap}"]`); cfgPatch(t.dataset.ap, { targetDepartureSoc: (+(sl ? sl.value : 80)) / 100, fullCharge: undefined }); } }
     // A typed number is drawn like the time windows (ui/windows.js): the field keeps its focus and its place.
     if (t.dataset.act === 'gridLimit') { const v = Math.max(0, Math.round(+t.value || 0)); t.dataset.done = t.value; cfgPatch(t.dataset.ap, { gridLimitKw: v || undefined }, UI.windows.redraw); UI.map.drawNet(); }

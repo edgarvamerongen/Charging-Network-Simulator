@@ -6,6 +6,7 @@
   function currentState() {
     const st = { v: (window.CNSShare && CNSShare.SCHEMA) || 1, a: S.planeId || '', o: S.origin ? S.origin.ident : '', d: S.dest ? S.dest.ident : '',
       s: S.stops.filter(Boolean).map(a => a.ident), t: S.trip, f: { n: +S.freq || 1, u: S.per || 'day' }, c: S.chargerId || '', w: true };
+    if (UI.onsite) Object.assign(st, UI.onsite.intoLink());   // the chargers on site as they are here, and the ones chosen
     const ms = (window.CNSShare && CNSShare.settingsDelta) ? CNSShare.settingsDelta() : null; if (ms) st.ms = ms;
     return st;
   }
@@ -42,7 +43,10 @@
     S.stops = st.s.map(id => by[id]).filter(Boolean);
     S.trip = st.t; S.freq = st.f.n; S.per = st.f.u;
     CNSSettings.save(st.ms, true);   // over the defaults: the sender's figures, whatever was on here
-    UI.plan.onFormChange(true); if (S.dest || S.trip === 'training') await UI.plan.simulate(); opened('Shared route opened', own, withLink); return true;
+    if (UI.onsite) { UI.onsite.clear(); Object.assign(S.chargerAt, st.ca); Object.assign(S.siteAs, st.cs); }
+    UI.plan.onFormChange(true);
+    if (UI.onsite && !st.cr) { UI.onsite.chooseEverywhere(UI.onsite.charging().map(a => a.ident), S.chargerId); if (!S.dest) UI.render(); }   // an older link: its charger, at every airport the planner lands on
+    if (S.dest || S.trip === 'training') await UI.plan.simulate(); opened('Shared route opened', own, withLink); return true;
   }
   // Links that carry the state in the hash (#r=...): every /embed card clicks through to one.
   async function openHashLink() {
@@ -66,7 +70,7 @@
     if (t.dataset.act === 'ccOpen') { chargerModal(); return; }
     if (t.dataset.act === 'ccSave') { const name = $('#ccName').value.trim(), power = parseFloat($('#ccPower').value); const err = $('#ccError');
       if (!name || !(power > 0)) { err.textContent = 'Give the charger a name and a power in kW.'; err.hidden = false; return; }
-      try { const c = await CNSChargers.add({ name, power_kw: power }); if (!UI.CHARGERS.find(x => x.id === c.id)) UI.CHARGERS.push(Object.assign({ type: 'Custom', image: '' }, c)); UI.rebuildIndexes(); S.chargerId = c.id; UI.modal.close(); UI.toast('Charger added'); UI.plan.onFormChange(false); }
+      try { const c = await CNSChargers.add({ name, power_kw: power }); if (!UI.CHARGERS.find(x => x.id === c.id)) UI.CHARGERS.push(Object.assign({ type: 'Custom', image: '' }, c)); UI.rebuildIndexes(); if (S.chargerFor) UI.onsite.choose(S.chargerFor, c.id); else S.chargerId = c.id; UI.modal.close(); UI.toast('Charger added'); UI.plan.onFormChange(false); }
       catch (ex) { err.textContent = ex.message || 'Could not add the charger.'; err.hidden = false; } return; }
     if (t.dataset.act === 'ccRemove') { try { await CNSChargers.remove(t.dataset.id); const i = UI.CHARGERS.findIndex(x => x.id === t.dataset.id); if (i >= 0) UI.CHARGERS.splice(i, 1); UI.rebuildIndexes(); if (S.chargerId === t.dataset.id) S.chargerId = UI.CHARGERS[0].id; chargerModal(); UI.plan.onFormChange(false); } catch (ex) { UI.toast('Could not remove: ' + ex.message); } }
   });

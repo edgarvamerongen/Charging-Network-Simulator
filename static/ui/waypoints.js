@@ -24,12 +24,12 @@
     if (cur.length || !land.length) return { error: 'End on an airport, or fly back to the departure' };
     return { waypoints: [node(S.origin), ...land], legVias, tripType: 'one-way', closed: false };
   }
-  /** The engine's profile of the route as drawn (the planner's own charger and charge target). */
+  /** The engine's profile of the route as drawn (at each airport the charger of ui/onsite.js; the planner's charge target). */
   function profile(m) {
     m = m || model(); const p = UI.plane(); if (m.error || !p || !window.CNSFlight) return null;
     return CNSFlight.simulateTrip(p, m.waypoints, { tripType: m.tripType, legVias: m.legVias,
       getTargetSoc: () => (window.CNSDemand && CNSDemand.resolveTargetSoc ? CNSDemand.resolveTargetSoc({}) : null),
-      getChargerKw: () => (UI.charger() || {}).power_kw || 0 });
+      getChargerKw: UI.onsite.kwAt });
   }
   /** The flown points in order, as airport-like records (map framing, the result's route line). */
   function chainRecords() {

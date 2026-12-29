@@ -88,6 +88,9 @@ of its parity checks. Don't add features there. Phones still get `/m/`.
 - **Share links are untrusted.** Only `static/buildshare.js` (`cleanBuild`, `cleanRoute`, `cleanStored`) lets a link in: a new field must be
   added there. Every stored value printed as HTML goes through `UI.esc`.
 - **A charger has a purpose** (`airports/airport_chargers.json`, `live`): only `use: aircraft` may ever read as an aircraft charger.
+- **A plan uses the charger that stands at the airport**, with its live power; another one only by the user's choice, an assumed one only where none is known.
+  Which chargers an airport has is decided in `CNSDemand.fleetIds` only. A trip or link without `rule: 'site'` is older and keeps its numbers: never rewrite
+  `tests/goldens/old-networks.golden.json`.
 - **`/catalog` is public.** `catalog_page.PUBLIC_FIELDS` is a whitelist; the `source` notes never leave the server. What is typed in Notion is public
   within one sync.
 - **NOAA: 10 seconds between two forecast fetches** from one address, for scripts too. Never fetch weather per user.

@@ -336,19 +336,20 @@
     {% if a.chargers %}
     <table class="data-table">
       <thead>
-        <tr><th>Charger</th><th class="num">Power</th><th class="num">Count</th><th class="num">Subtotal</th></tr>
+        <tr><th>Charger</th>{% if a.basis %}<th>Why this one</th>{% endif %}<th class="num">Power</th><th class="num">Count</th><th class="num">Subtotal</th></tr>
       </thead>
       <tbody>
         {% for c in a.chargers %}
         <tr>
-          <td>{{ c.name|default('Charger', true) }}</td>
+          <td>{{ c.label|default('Charger', true) }}</td>{% if a.basis %}
+          <td>{{ c.basis }}</td>{% endif %}
           <td class="num">{{ c.power_kw|default(none)|fmt_power or '—' }}</td>
           <td class="num">{{ c.count|default(1, true) }}</td>
           <td class="num">{{ ((c.power_kw|default(0, true)) * (c.count|default(1, true)))|fmt_power or '—' }}</td>
         </tr>
         {% endfor %}
         <tr class="row-strong">
-          <td>Total installed</td><td></td>
+          <td>Total installed</td><td></td>{% if a.basis %}<td></td>{% endif %}
           <td class="num">{{ a.chargerCount|default(0, true) }}</td>
           <td class="num">{{ a.installedKw|default(none)|fmt_power or '—' }}</td>
         </tr>
@@ -357,6 +358,12 @@
     {% else %}
     <p class="lede">No chargers configured at this airport.</p>
     {% endif %}
+    {% if a.basis %}
+    <p class="footnote">{{ a.basis }}</p>
+    {% endif %}
+    {% for note in a.plug_notes %}
+    <p class="footnote">{{ note }}</p>
+    {% endfor %}
   </div>
 
   {% if a.time_windows %}
@@ -394,6 +401,7 @@
     <h3>Daily rotation schedule</h3>
     {% if a.gantt_svg %}
     {{ a.gantt_svg|safe }}
+    {% if a.chartStops %}<p class="footnote">The chart stops at 06:00; the last charge ends {{ a.latestEndText }}.</p>{% endif %}
     <p class="footnote">
       <span class="swatch sw-fly"></span> flight &nbsp;
       <span class="swatch sw-charge"></span> charging here &nbsp;
@@ -412,16 +420,16 @@
     {% elif a.overflow %}
       With {{ a.chargerCount|default(0, true) }} charger{{ '' if a.chargerCount == 1 else 's' }}
       ({{ a.installedKw|default(none)|fmt_power or '—' }}) the rotations don't all fit before 23:00 —
-      the last finishes {{ a.latestEndClock|default('—', true) }}. Add chargers or reduce flights.
+      the last finishes {{ a.latestEndText|default('—', true) }}. Add chargers or reduce flights.
     {% elif a.longestWait %}
       {{ a.chargerCount|default(0, true) }} charger{{ '' if a.chargerCount == 1 else 's' }}
-      ({{ a.installedKw|default(none)|fmt_power or '—' }}) finish the day at {{ a.latestEndClock|default('—', true) }}, but aircraft wait
+      ({{ a.installedKw|default(none)|fmt_power or '—' }}) finish the day at {{ a.latestEndText|default('—', true) }}, but aircraft wait
       up to {{ a.longestWait }} h for one: add a charger or spread the {{ 'landings' if a.visits else 'flights' }}.
       Peak draw {{ a.peakKw|default(none)|fmt_power or '—' }}.
     {% else %}
       {{ a.chargerCount|default(0, true) }} charger{{ '' if a.chargerCount == 1 else 's' }}
       ({{ a.installedKw|default(none)|fmt_power or '—' }}) handle the day —
-      peak draw {{ a.peakKw|default(none)|fmt_power or '—' }}, last rotation ends {{ a.latestEndClock|default('—', true) }}.
+      peak draw {{ a.peakKw|default(none)|fmt_power or '—' }}, last rotation ends {{ a.latestEndText|default('—', true) }}.
     {% endif %}
   </div>
 </section>

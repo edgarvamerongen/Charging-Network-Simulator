@@ -13,7 +13,7 @@ function load(S, chain, opts = {}) {
   const window = { CNSUI: { $: () => null, toast: t => out.toasts.push(t), chain: () => chain, assets: () => opts.assets || ASSETS, byId: () => opts.byId || { EHLE: A }, plan: { missingReason: () => opts.need || '' },
     waypoints: { profile: () => ({ legs: [{ overRange: !!opts.over }] }) }, S: Object.assign({ trip: 'one-way', origin: A, dest: B, planned: { error: null } }, S) } };
   const sb = { window, Blob: function (parts, o) { this.text = parts.join(''); this.type = o.type; }, CNSUnits: { downloadBlob: (b, name) => out.files.push({ name, text: b.text, type: b.type }) } };
-  vm.createContext(sb); for (const f of ['navfiles.js', 'ui/navexport.js']) vm.runInContext(fs.readFileSync(path.join(REPO, 'static', f), 'utf8'), sb);
+  vm.createContext(sb); for (const f of ['sites.js', 'navfiles.js', 'ui/navexport.js']) vm.runInContext(fs.readFileSync(path.join(REPO, 'static', f), 'utf8'), sb);
   return { X: window.CNSUI.navexport, out };
 }
 const flown = X => [...X.planned().route.points.map(p => p.ident)];

@@ -75,3 +75,46 @@ def fmt_clock(minutes) -> str:
     except (TypeError, ValueError):
         return ''
     return f'{m // 60:02d}:{m % 60:02d}'
+
+
+def fmt_day_clock(minutes, words=False) -> str:
+    """The clock with the day it falls in, counted from 00:00 of the first day: '20:19', '05:17 +1', '13:40 +2';
+    in a sentence (words): '05:17 the next day', '13:40, 2 days later'."""
+    clock = fmt_clock(minutes)
+    days = int(round(float(minutes))) // (24 * 60) if clock else 0
+    if days < 1:
+        return clock
+    if not words:
+        return f'{clock} +{days}'
+    return f'{clock} the next day' if days == 1 else f'{clock}, {days} days later'
+
+
+# ---- why a charger is in the plan (CNSDemand.fleetWhy), in words, for the PDF and the workbook ----
+_BASIS = {'on site': 'On site today', 'assumed': 'Assumed', 'chosen': 'Chosen for a flight', 'by hand': 'Set by hand', 'scenario': 'From the scenario'}
+
+
+def charger_basis(charger):
+    """The words for one charger, '' when nothing is known about it (a plan from before the chargers on site)."""
+    why = charger.get('why') if isinstance(charger, dict) else None
+    return _BASIS.get(why, '') if isinstance(why, str) else ''
+
+
+def charger_label(charger):
+    """Its name next to those words: "CCS2 22 kW", where the app says "On site CCS2 22 kW"."""
+    name = charger.get('name') if isinstance(charger, dict) else None
+    return name[8:] if isinstance(name, str) and charger.get('why') == 'on site' and name.startswith('On site ') else name
+
+
+def plug_notes(airport):
+    """What the app says about plugs that do not go on an aircraft here (CNSSites.clash): plain sentences, [] for none."""
+    notes = airport.get('plugNotes') if isinstance(airport, dict) else None
+    return [n[:400] for n in notes[:20] if isinstance(n, str) and n] if isinstance(notes, list) else []
+
+
+def basis_note(chargers):
+    """One line under the list of chargers; '' when no charger says where it comes from."""
+    has = {charger_basis(c) for c in (chargers or [])} - {''}
+    return ' '.join(text for key, text in (
+        ('On site today', 'On site: the charger stands at the airport today.'),
+        ('Assumed', 'Assumed: no charger is known at this airport, so the plan uses the one made for the aircraft.')) if key in has) or (
+        'The chargers were set for this plan.' if has else '')

@@ -132,6 +132,8 @@ export default async function run(ctx) {
       for (const d of tries) { r = (await ctx.seedNetwork(v2, [Object.assign({}, f, { d, fallback: undefined })]))[0]; if (!r.err && r.added === 1) { if (d !== f.d) notes.push(`${f.o}→${f.d} ${f.plane}: planner refused ("${results.at(-1)?.err || r.err || 'see log'}") → seeded ${f.o}→${d} instead`); break; } notes.push(`${f.o}→${d} ${f.plane}: ${r.err}`); results.push(r); }
       results.push(r);
     }
+    // The classic page is the reference here and knows no chargers on site: flights as they were saved before that rule.
+    await v2.eval(`(CNSDemand.saveFolder(CNSDemand.loadFolder().map(({ rule, chargerAt, ...t }) => t)), CNSUI.folderChanged(), CNSUI.render(), 1)`);
     const folder = await v2.eval(FOLDER);
     ids.retour = (folder.find(t => t.trip === 'retour') || {}).id; ids.oneway = (folder.find(t => t.trip === 'one-way') || {}).id; ids.training = (folder.find(t => t.trip === 'training') || {}).id;
     ctx.state.folder = folder;

@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'; import { test } from 'node:test';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const box = { window: {} }; vm.createContext(box);
-vm.runInContext(fs.readFileSync(path.join(REPO, 'static', 'navfiles.js'), 'utf8'), box);
+for (const f of ['sites.js', 'navfiles.js']) vm.runInContext(fs.readFileSync(path.join(REPO, 'static', f), 'utf8'), box);
 const N = box.window.CNSNavFiles;
 const plain = v => JSON.parse(JSON.stringify(v));   // out of the vm's realm, so deepEqual compares values
 

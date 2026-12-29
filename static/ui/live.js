@@ -1,7 +1,8 @@
 /* CNS v2 — ui/live.js: live charger status at NRG2FLY sites, from GET /api/charger-status (charger_status.py).
    Shown on the pin and in its popup, on the airport card in Network mode, and in Plan where the route lands or
    departs. Only a charger whose use is `aircraft` ever counts as an aircraft charger; which site has a live source,
-   and what each charger is for, is in airports/airport_chargers.json (`live`).
+   and what each charger is for, is in airports/airport_chargers.json (`live`; read by CNSSites.useOf). The power a
+   charger reports goes to CNSSites too: plans are reckoned with it (ui/onsite.js).
    The server is asked once a minute, and only while the page is visible and something on it shows a status. The
    places that show one are slots ([data-lv]) that refresh() fills in place: a poll never re-renders the rail, so it
    never takes the caret out of a field. */
@@ -11,6 +12,7 @@
   const STALE_S = 150, KEEP_S = 900;   // older than two missed polls = "last known"; after a quarter of an hour it says nothing any more
   const USE = { aircraft: 'Aircraft', ground: 'Airport vehicles', car: 'Cars, landside', other: 'Other chargers' };
   const WORD = { free: 'Free', busy: 'In use', down: 'Out of order', unknown: 'Unknown' };
+  const useOf = (x, p) => window.CNSSites.useOf(x, p);   // what a plug is for: sites.js
   const got = {};   // ident → the newest answer for that airport, with `at` = when it arrived here
   let asked = 0, busy = false, heard = false, failed = false, soon = false;
 
@@ -19,12 +21,13 @@
   /** Take in an answer. The two server processes each keep their own minute, so a next answer can be older than
       the one on screen: it never replaces a newer one. */
   function take(j, now) {
-    const aps = (j && j.airports) || {}; soon = !!(j && j.pending);
+    const aps = (j && j.airports) || {}, moved = []; soon = !!(j && j.pending);
     Object.keys(aps).forEach(id => { const a = aps[id]; if (!a || !Array.isArray(a.chargers)) return;
       const next = { at: now, ageSec: a.asOf && a.ageSec >= 0 ? +a.ageSec : null, asOf: a.asOf, stale: !!a.stale, provider: String(a.provider || ''),
         chargers: a.chargers.filter(c => c && c.label).map(c => Object.assign({}, c, { use: USE[c.use] ? c.use : 'other', status: WORD[c.status] ? c.status : 'unknown' })) };
       if (got[id] && ageOf(got[id], now) + 3 < ageOf(next, now)) return;
-      got[id] = next; });
+      got[id] = next; const m = window.CNSSites.take(id, next.chargers); if (m) moved.push(m); });
+    return moved;   // the airports where the chargers themselves changed: another power, one more or less
   }
   /** The status of one airport as it stands now, null without a live source. state: 'live', 'old' (last known),
       'wait' (not asked yet) or 'off' (unavailable). */
@@ -88,8 +91,6 @@
   const slot = (what, id, cls) => `<div class="${cls}" data-lv="${what}" data-id="${esc(id)}"${what === 'pin' || what === 'foot' ? '' : ' aria-live="polite"'}${what === 'pane' || what === 'route' ? ` title="${esc(source(view(id)))}"` : ''}>${SLOT[what](id)}</div>`;
 
   const plugHtml = p => `<div><span>${esc(p.label)} · ${esc(p.connector)}</span><b class="num">${p.power_kw} kW</b></div>`;
-  /** What the catalog says a plug is for; a plug without a live source is one for aircraft. */
-  const useOf = (x, p) => { for (const l of (x.live || {}).locations || []) for (const c of Object.values(l.chargers || {})) if (c.label === p.label) return USE[c.use || l.use] ? c.use || l.use : 'other'; return 'aircraft'; };
   /** The popup's chargers: live ones per use, then the plugs without a live source. At a site under construction
       those come first, or its car chargers would read as the site's chargers. */
   function rowsHtml(x, v) {
@@ -128,12 +129,12 @@
     if (popup && UI.map && UI.map.map) UI.map.map.updatePopup();   // it may have grown: place it again
   }
   async function load() {
-    if (busy) return; busy = true; asked = Date.now();
+    if (busy) return; busy = true; asked = Date.now(); let moved = [];
     try {
       const r = await fetch('/api/charger-status', { signal: AbortSignal.timeout(10000) }); if (!r.ok) throw new Error('HTTP ' + r.status);
-      take(await r.json(), Date.now()); failed = false;
+      moved = take(await r.json(), Date.now()); failed = false;
     } catch (e) { failed = true; soon = false; }   // the places that show a status say it is unavailable
-    busy = false; heard = true; refresh();
+    busy = false; heard = true; refresh(); if (moved.length && UI.onsite) UI.onsite.moved(moved);
   }
   function tick() { if (!document.hidden && Date.now() - asked >= (soon ? SOON_MS : POLL_MS) && UI.$('[data-lv]')) load(); }
   /** Called once by boot(). */
@@ -142,5 +143,5 @@
     load(); setInterval(tick, SOON_MS);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); tick(); } });
   }
-  UI.live = { start, load, take, view, summary, pinHtml, pinTitle, popupHtml, paneHtml, routeHtml };
+  UI.live = { start, load, take, view, summary, pinHtml, pinTitle, popupHtml, paneHtml, routeHtml, slots: SLOT, mark, tally, kind, clock };
 })();

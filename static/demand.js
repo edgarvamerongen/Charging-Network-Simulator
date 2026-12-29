@@ -8,7 +8,8 @@
  * This is the layer any future UI (the current vanilla one, React, Svelte)
  * sits on top of. Backend-agnostic; the only inputs are localStorage.
  *
- * Depends on: CNSState (load earlier).
+ * Depends on: CNSState (load earlier). The chargers that stand at an airport come from CNSSites (sites.js); a page
+ * without it plans as before.
  */
 window.CNSDemand = (function () {
     const FKEY = CNSState.KEYS.folder;
@@ -163,20 +164,62 @@ window.CNSDemand = (function () {
         saveFolder(trips);
     }
 
+    // ---------- which chargers ----------
+    // A trip with `rule: 'site'` was planned with the chargers that stand at its airports (sites.js, the rule). It keeps the
+    // charger it assumes where none is known (chargerId) and the ones chosen for an airport (chargerAt: { ident: id }).
+    // A trip without that mark is older: its charger counts as chosen everywhere, so it keeps the numbers it had.
+    // An airport's cfg can hold: chargers (its own list, changed by hand), by ('scenario': that list came with a scenario;
+    // 'site': what is on site, also for older trips) and site (the chargers on site as a shared link had them; [] = none then).
+    const Sites = () => window.CNSSites || null;
+    const byRule = (trip) => !!trip && trip.rule === 'site';
+    const chosenAt = (trip, ident) => (byRule(trip) && trip.chargerAt && Object.prototype.hasOwnProperty.call(trip.chargerAt, ident) ? trip.chargerAt[ident] : null);
+    /** The chargers that stand at an airport, by id, one per physical charger: as the link had them, else today's. */
+    const siteIds = (ident, cfg) => !Sites() || !ident ? [] : cfg && Array.isArray(cfg.site) ? cfg.site.filter(Sites().isSite) : Sites().idsAt(ident);
+    const planeOf = (trip) => (window.PLANES_BY_ID || {})[trip.planeId] || { id: trip.planeId };
+
+    /** The charger a trip gets at an airport: { id, why: 'chosen' | 'site' | 'assumed' | 'old', fits }. */
+    function chargerAt(trip, ident, cfg) {
+        if (!byRule(trip) || !Sites()) return { id: trip.chargerId, why: 'old', fits: true };
+        return Sites().pick(planeOf(trip), ident, { chosen: chosenAt(trip, ident), assumed: trip.chargerId, ids: siteIds(ident, cfg) });
+    }
+    /** The airports where a trip charges, in the order it lands there. */
+    function chargingAt(trip) {
+        if (trip.tripType === 'training') return [trip.originIdent];
+        const homing = trip.tripType === 'retour' || trip.tripType === 'circular';
+        return [...new Set([...(trip.stops || []).map(s => s && s.ident), trip.destIdent, ...(homing ? [trip.originIdent] : [])].filter(Boolean))];
+    }
+
     // Default charger fleet for an airport, *unless* the user has configured one
-    // explicitly. Returns the UNION of every distinct charger used by trips
-    // touching this airport — that way a hub serving Pipistrels AND Betas gets
-    // BOTH chargers by default, instead of inheriting only the first one
-    // (which is what happened pre-fix and caused Beta planes to home-charge on
-    // a Pipistrel-grade 40 kW unit).
-    function defaultChargerFleet(airportContribs) {
+    // explicitly: what stands there (each physical charger) plus the chargers chosen
+    // for a flight there. Where none is known, and with only older trips: the UNION
+    // of every distinct charger used by trips touching this airport — that way a hub
+    // serving Pipistrels AND Betas gets BOTH chargers by default, instead of
+    // inheriting only the first one (which is what happened pre-fix and caused Beta
+    // planes to home-charge on a Pipistrel-grade 40 kW unit).
+    function defaultChargerFleet(airportContribs, ident, cfg) {
         if (!Array.isArray(airportContribs) || !airportContribs.length) return [];
-        const seen = [];
+        const site = siteIds(ident, cfg), only = !!cfg && cfg.by === 'site';
+        const ruled = site.length > 0 && (only || airportContribs.some(c => c && byRule(c.t))), seen = ruled ? site.slice() : [];
         airportContribs.forEach(c => {
-            const id = c && c.t && c.t.chargerId;
+            const t = c && c.t, own = t && chosenAt(t, ident);
+            const id = !t ? null : own ? (Sites() ? Sites().current(own, site) : own) : ruled && (only || byRule(t)) ? null : t.chargerId;
             if (id && !seen.includes(id)) seen.push(id);
         });
         return seen;
+    }
+    /** The chargers at an airport, by id: the list the user made there, else the default. The one place it is decided: the
+     *  day, the airport card, the PDF and the workbook all ask here. */
+    function fleetIds(ident, contribs, cfg) {
+        if (!cfg || !cfg.chargers || !cfg.chargers.length) return defaultChargerFleet(contribs, ident, cfg);
+        return Sites() ? Sites().follow(cfg.chargers, siteIds(ident, cfg)) : cfg.chargers;
+    }
+    /** Where a charger in that list comes from: 'on site', 'chosen' (for a flight), 'assumed', 'by hand', 'scenario', or ''
+     *  when nothing is known about it (only older trips). */
+    function fleetWhy(id, ident, contribs, cfg) {
+        if (Sites() && Sites().isSite(id)) return 'on site';
+        const of = contribs.map(c => c.t).filter(byRule), site = siteIds(ident, cfg);
+        if (cfg && cfg.chargers && cfg.chargers.length) return cfg.by === 'scenario' ? 'scenario' : of.length ? 'by hand' : '';
+        return of.some(t => chosenAt(t, ident) === id) ? 'chosen' : !site.length && of.some(t => t.chargerId === id) ? 'assumed' : '';
     }
 
     // Per-airport "departure SoC target" used by the new slider control. Returns
@@ -210,6 +253,7 @@ window.CNSDemand = (function () {
         loadFolder, saveFolder, loadCfg, saveCfg,
         flightsPerDay, batteryOf, roleAt,
         computeAirports, updateTrip,
+        byRule, siteIds, chargerAt, chargingAt, fleetIds, fleetWhy,
         defaultChargerFleet, targetSocFromCfg, resolveTargetSoc,
     };
 })();
