@@ -19,7 +19,7 @@ window.CNSReport = (function () {
     // ---------- charger lookup (catalog: window.CHARGERS_BY_ID set by index.html) -
     function _chargerById(id, fallbackName, fallbackPower) {
         const cat = window.CHARGERS_BY_ID || {};
-        return cat[id] || (CNSChargers.get && CNSChargers.get(id)) ||
+        return cat[id] || (CNSChargers.get && CNSChargers.get(id)) || (window.CNSSites && CNSSites.entry(id)) ||
             (fallbackName && fallbackPower != null
                 ? { id, name: fallbackName, power_kw: +fallbackPower }
                 : null);
@@ -58,13 +58,14 @@ window.CNSReport = (function () {
         return out;
     }
 
-    /** The charger a flight is timed on here: the one it is pinned to; for a visit its own, or with that one gone the one
-        the day puts it on. Undefined for any other: planCharging deals those over the fleet by size. */
+    /** The charger a flight is timed on here: the one it is pinned to; for a flight planned with the chargers on site, and
+        wherever such chargers stand, the one the day puts it on; for a visit its own, or with that one gone the one of the
+        day. Undefined for any other: planCharging deals those over the fleet by size. */
     function _chargerOf(t, ident, fleet) {
-        if (t.chargerOverride || !t.visit) return t.chargerOverride;
-        if (fleet.some(c => c.id === t.chargerId)) return t.chargerId;
-        const g = CNSScheduler.runGlobal(), L = g.free.lanes.find(l => l.trip.id === t.id), ph = L && L.rotations[0].phases.find(p => p.bays);
-        return ph && (fleet.find(c => c.power_kw === g.pools[ident][ph.bays[0]].power) || {}).id;
+        const day = CNSDemand.byRule(t) || (!!window.CNSSites && fleet.some(c => CNSSites.isSite(c.id)));
+        if (t.chargerOverride || (!t.visit && !day)) return t.chargerOverride;
+        if (!day && fleet.some(c => c.id === t.chargerId)) return t.chargerId;
+        return CNSScheduler.usedAt(t, ident).ids[0];
     }
 
     // ---------- per-airport: charger fleet, contribs, rotations ------------
@@ -73,9 +74,7 @@ window.CNSReport = (function () {
         const cfg = (CNSDemand.loadCfg()[ident]) || {};
         const fullCharge = !!cfg.fullCharge;
         const defaultTrip = a.contribs[0].t;
-        const fleetIds = (cfg.chargers && cfg.chargers.length)
-            ? cfg.chargers
-            : CNSDemand.defaultChargerFleet(a.contribs);
+        const fleetIds = CNSDemand.fleetIds(ident, a.contribs, cfg);
         const fleet = fleetIds.map((id) => {
             // Find the contribution-trip that uses this charger so we can fall
             // back to its per-trip name/power when the catalog doesn't know id.
@@ -90,6 +89,7 @@ window.CNSReport = (function () {
             fleetAgg[c.id].count++;
         });
         const chargers = Object.values(fleetAgg);
+        chargers.forEach(c => { const why = CNSDemand.fleetWhy(c.id, ident, a.contribs, cfg); if (why) c.why = why; });   // on site, assumed, …: said in the PDF and the workbook
 
         // One aircraft per contribution feeds CNSCharging — same model +
         // cross-airport target-SoC logic as renderFolder, so the PDF agrees
@@ -107,9 +107,17 @@ window.CNSReport = (function () {
             // profile's per-charge chargeMin explode (energy / 0). The acceptance
             // caps still apply to the effective power, so this matches the charge
             // time shown on the contribution's main row.
-            const tripChargerKw = +c.t.chargerPower || 0;
+            // A flight planned with the chargers on site is timed on the charger the day puts it on at that airport;
+            // where it isn't flown, on the one it would get.
+            const kwAt = (id) => {
+                const plane = (window.PLANES_BY_ID || {})[c.t.planeId] || c.t, used = CNSScheduler.usedAt(c.t, id);
+                if (used.ids.length && (CNSDemand.byRule(c.t) || used.ids.some(x => window.CNSSites && CNSSites.isSite(x)))) return used.kw / CNSFlight.nChargers(plane);
+                if (!CNSDemand.byRule(c.t)) return +c.t.chargerPower || 0;
+                const own = CNSDemand.chargerAt(c.t, id, cfgs[id]);
+                return (window.CNSSites ? CNSSites.kwPer(plane, own, CNSDemand.siteIds(id, cfgs[id]), CNSFlight.nChargers(plane)) : null) ?? (+(_chargerById(own.id) || {}).power_kw || +c.t.chargerPower || 0);
+            };
             const prof = (c.t.id in engCache) ? engCache[c.t.id]
-                : (engCache[c.t.id] = (window.CNSFlight && CNSFlight.profileForTrip) ? CNSFlight.profileForTrip(c.t, { getTargetSoc, getChargerKw: () => tripChargerKw }) : null);
+                : (engCache[c.t.id] = (window.CNSFlight && CNSFlight.profileForTrip) ? CNSFlight.profileForTrip(c.t, { getTargetSoc, getChargerKw: kwAt }) : null);
             return {
                 _i: i, name: c.t.planeName,
                 energy: prof && c.t.feasible !== false ? (CNSFlight.chargeEnergyAt(prof, c) ?? 0) : 0,   // engine charge energy (0 if unresolvable, or not flown: no route, too far)
@@ -217,8 +225,9 @@ window.CNSReport = (function () {
 
         const dbRec = (window.airportByIdent || {})[ident] || {};
         const windows = _windowsAt(ident, cfg);
+        const plugNotes = CNSScheduler.misfitsAt(ident).map(m => CNSSites.clash(m.ids.map(id => ({ ident, id })), m.plane, m.name));
         return {
-            ...(windows ? { windows } : {}),
+            ...(windows ? { windows } : {}), ...(plugNotes.length ? { plugNotes } : {}),
             ident,
             name: a.name,
             lat: a.lat,
@@ -276,16 +285,15 @@ window.CNSReport = (function () {
     }
     function _usedChargers(rawAirports) {
         // rawAirports = the un-decorated computeAirports() output (contribs still
-        // carry their underlying trip via .t). We need that to recover the
-        // default chargerId when no per-airport config is set.
+        // carry their underlying trip via .t): the chargers each airport really has.
         const seen = new Map();
         const cfgs = CNSDemand.loadCfg();
         rawAirports.forEach(a => {
             const cfg = cfgs[a.ident] || {};
             const dflt = a.contribs[0].t;
-            const ids = (cfg.chargers && cfg.chargers.length) ? cfg.chargers : a.contribs.some(c => c.t.visit) ? CNSDemand.defaultChargerFleet(a.contribs) : [dflt.chargerId];
-            ids.forEach((id, i) => {
-                const c = _chargerById(id, i === 0 ? dflt.chargerName : null, i === 0 ? dflt.chargerPower : null);
+            CNSDemand.fleetIds(a.ident, a.contribs, cfg).forEach((id) => {
+                const of = (a.contribs.find(c => c.t.chargerId === id) || {}).t || dflt;
+                const c = _chargerById(id, of.chargerName, of.chargerPower);
                 if (c && !seen.has(c.id)) seen.set(c.id, { id: c.id, name: c.name, power_kw: c.power_kw });
             });
         });

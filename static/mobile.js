@@ -391,6 +391,41 @@
         btn.disabled = !(selected.origin && selected.destination);
     }
 
+    // ---------- The charger on site -----------------------------------------
+    // The rule of sites.js: a charger picked in the form, else the one that stands at the airport (with the power it reports
+    // now), else the aircraft's own. The server times one charger for the whole trip, so the times per airport are set here.
+    let sitesReady = null;
+    async function loadSites() {
+        try {
+            CNSSites.load(await fetch('/api/airport-chargers').then(r => r.json())); await pollSites();
+            setInterval(() => { if (!document.hidden) pollSites(); }, 60000);
+        } catch (e) { console.warn('chargers on site', e); }   // without the list every airport is one without a known charger
+    }
+    async function pollSites() {
+        let aps = {};
+        try { const r = await fetch('/api/charger-status', { signal: AbortSignal.timeout(6000) }); if (r.ok) aps = (await r.json()).airports || {}; } catch (e) { return; }   // the last known power stays
+        const moved = Object.keys(aps).map(id => CNSSites.take(id, (aps[id] || {}).chargers)).filter(Boolean); if (!moved.length) return;
+        if (lastResult && !document.getElementById('mResult').classList.contains('d-none')) { timeCharges(lastResult); renderResult(lastResult); announce('The power of a charger on site changed. The charge time is updated.'); }
+        if (!document.getElementById('mDCOverlay').classList.contains('d-none')) renderDC();
+    }
+    /** The aircraft's own charger; without one the smallest that fills it in about an hour. */
+    function ownCharger(plane) {
+        const all = Object.values(window.CHARGERS_BY_ID || {}).filter(c => !c.site), own = all.find(c => c.id === plane.default_charger_id); if (own) return own;
+        const want = Math.min(+plane.battery_kwh || 0, +plane.max_charge_kw || Infinity), up = all.sort((a, b) => a.power_kw - b.power_kw); return up.find(c => c.power_kw >= want) || up[up.length - 1];
+    }
+    const chargerFor = (d, ident) => { const p = CNSSites.pick((window.PLANES_BY_ID || {})[d.plane.id], ident, { chosen: d._picked, assumed: d._chargerId }); return Object.assign(p, { charger: (window.CHARGERS_BY_ID || {})[p.id] || CNSSites.entry(p.id) || d.charger }); };
+    const chargerText = (p) => (p.charger.name || '') + ({ chosen: ', your choice', assumed: ', assumed' }[p.why] || '');
+    const minutes = (kwh, kw) => (kw > 0 ? Math.round(kwh / kw * 600) / 10 : 0);   // as sim.py
+    function timeCharges(d) {
+        if (d.multi_leg && Array.isArray(d.charges)) { d.charges.forEach(c => { c._at = chargerFor(d, c.ident); c.charge_time_min = minutes(c.energy_kwh, c._at.charger.power_kw); }); d.total_charge_time_min = d.charges.reduce((s, c) => s + c.charge_time_min, 0); }
+        else {
+            d._at = chargerFor(d, d._dest.ident); d.charge_time_min = minutes(d.recharge_energy_kwh || 0, d._at.charger.power_kw);
+            // A direct round trip: the server gives what the destination adds, the rest is charged at home (as demand.js).
+            const kwh = d.trip_type === 'retour' ? Math.max(0, 2 * (d.leg_energy_kwh || 0) - (d.recharge_energy_kwh || 0)) : 0, at = kwh > 0 && chargerFor(d, d._origin.ident);
+            d._home = at ? { at, kwh, min: minutes(kwh, at.charger.power_kw) } : null;
+        }
+    }
+
     // ---------- Simulate + result ------------------------------------------
     // Show an error in the #mError card (text in #mErrorText) and optionally
     // populate the #mErrorActions slot with action buttons. `actions` is an
@@ -476,10 +511,11 @@
             stops = planRes.stops;
         }
 
+        const picked = document.getElementById('mCharger').value;      // '' = by the rule
         const payload = {
             origin, destination,
             plane_id:   planeId,
-            charger_id: document.getElementById('mCharger').value,
+            charger_id: picked || (ownCharger(plane || {}) || {}).id,
             trip_type:  document.getElementById('mTripType').value,
         };
         if (stops && stops.length) payload.stops = stops;
@@ -497,6 +533,7 @@
         if (skeleton) skeleton.classList.remove('d-none');
         btn.disabled = true; btn.textContent = 'Simulating…';
         try {
+            await sitesReady;
             const resp = await fetch('/api/simulate', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload),
@@ -524,7 +561,8 @@
             }
             // Stash inputs on the result for the Add-to-demand handler below.
             data._origin = origin; data._dest = destination;
-            data._chargerId = payload.charger_id;
+            data._chargerId = payload.charger_id; data._picked = picked;
+            timeCharges(data);
             data._freqN = freqN;
             data._freqUnit = document.getElementById('mFreqUnit').value;
             lastResult = data;
@@ -564,7 +602,7 @@
             : (data.flight_time_h || 0) * 60;      // the whole trip already, the way back included
         const chargeMin = isMulti
             ? (data.total_charge_time_min || 0)
-            : (data.charge_time_min || 0);
+            : (data.charge_time_min || 0) + (data._home ? data._home.min : 0);
         const stopCount = isMulti && Array.isArray(data.stops) ? data.stops.length : 0;
         const tripLabel = (isRetour ? 'Round trip' : 'One-way') + (stopCount ? ` · ${stopCount} stop${stopCount === 1 ? '' : 's'}` : '');
 
@@ -584,7 +622,8 @@
         const legs = isMulti ? (data.legs_count || (data.legs || []).length || 0) : (isRetour ? 2 : 1);
         document.getElementById('mResTotal').textContent   = Math.round(data.total_distance_km || 0) + ' km' + (legs ? ` (${legs} leg${legs === 1 ? '' : 's'})` : '');
         document.getElementById('mResPlane').textContent   = data.plane?.name || '—';
-        document.getElementById('mResCharger').textContent = `${data.charger?.name || ''} (${Math.round(data.charger?.power_kw || 0)} kW)`;
+        const at = isMulti && Array.isArray(data.charges) ? data.charges.map(c => c._at) : !data._home ? [data._at] : data.recharge_energy_kwh > 0 ? [data._at, data._home.at] : [data._home.at];
+        document.getElementById('mResCharger').textContent = new Set(at.map(p => p.id)).size === 1 ? chargerText(at[0]) : 'per airport, see below';
 
         renderStopCards(data);
 
@@ -596,16 +635,17 @@
     }
 
     // Render one .m-stop-card per leg/stop into #mStopCards. Multi-leg uses the
-    // backend's per-leg `legs` + `charges`; single-leg synthesises one card for
-    // the destination from the per-leg fields. Degrades gracefully when per-leg
+    // backend's per-leg `legs` + `charges`; single-leg synthesises one card per
+    // charge from the per-leg fields. Degrades gracefully when per-leg
     // data is absent (no charger kW / dwell / SoC rows).
     function renderStopCards(data) {
         const host = document.getElementById('mStopCards');
         if (!host) return;
         host.innerHTML = '';
-        const powerKw = data.charger?.power_kw || 0;
         const battery = data.plane?.battery_kwh || 0;
 
+        // The charger at this airport, and a plug that does not go on the aircraft.
+        const chargerRows = (p) => [metaRow('Charger', chargerText(p)), ...(p.fits ? [] : [metaRow('Plug', `${p.charger.plug}, the aircraft has ${CNSSites.plugOf((window.PLANES_BY_ID || {})[data.plane.id])}: check for an adapter`)])];
         const metaRow = (label, value) =>
             `<div class="m-stop-meta"><span class="lbl">${esc(label)}</span><span class="val">${esc(value)}</span></div>`;
 
@@ -622,8 +662,7 @@
             // One card per charge event (each intermediate stop + destination).
             const legs = Array.isArray(data.legs) ? data.legs : [];
             host.innerHTML = data.charges.map(c => {
-                const metas = [];
-                if (powerKw) metas.push(metaRow('Charger', `${Math.round(powerKw)} kW`));
+                const metas = chargerRows(c._at);
                 if (isFinite(c.charge_time_min)) metas.push(metaRow('Dwell', fmtDur(c.charge_time_min)));
                 // Arrival SoC: battery state on arrival = (battery − energy of the
                 // leg that lands here) / battery. legs[i] lands at chain index i+1,
@@ -639,10 +678,9 @@
             return;
         }
 
-        // Single-leg: a single destination card from per-leg fields.
+        // Single-leg: a card for the destination from per-leg fields, and one for the charge at home after a round trip.
         const dest = data._dest || data.destination || {};
-        const metas = [];
-        if (powerKw) metas.push(metaRow('Charger', `${Math.round(powerKw)} kW`));
+        const metas = chargerRows(data._at);
         if (isFinite(data.charge_time_min)) metas.push(metaRow('Dwell', fmtDur(data.charge_time_min)));
         if (battery && isFinite(data.leg_energy_kwh)) {
             const soc = Math.max(0, (battery - data.leg_energy_kwh) / battery) * 100;
@@ -652,6 +690,8 @@
         if (metas.length) {
             host.innerHTML = cardHtml(dest.name, _codeFromIdent(dest.ident, dest.name), metas);
         }
+        const h = data._home, o = data._origin || {};
+        if (h) host.innerHTML += cardHtml(o.name, _codeFromIdent(o.ident, o.name), [...chargerRows(h.at), metaRow('Dwell', fmtDur(h.min)), ...(battery ? [metaRow('Arrival SoC', `${Math.round(Math.max(0, battery - h.kwh) / battery * 100)}%`)] : [])]);
     }
 
     // Short code from an ident/name (the result payload doesn't carry iata_code
@@ -748,7 +788,10 @@
             freqN: d._freqN, freqUnit: d._freqUnit,
             flightTimeH: d.flight_time_h,
             rechargeEnergy: d.recharge_energy_kwh,
+            rule: 'site',                                  // planned with the chargers on site (demand.js); a picked one holds everywhere
         };
+        const chosen = d._picked ? CNSDemand.chargingAt(trip).filter(id => CNSSites.idsAt(id).length) : [];
+        if (chosen.length) trip.chargerAt = Object.fromEntries(chosen.map(id => [id, d._picked]));
         trips.push(trip);
         CNSDemand.saveFolder(trips);
         const btn = document.getElementById('mAddFolderBtn');
@@ -934,7 +977,7 @@
     // ---------- Wire everything --------------------------------------------
     let sheetCtl;
     document.addEventListener('DOMContentLoaded', async () => {
-        initMap();
+        initMap(); sitesReady = loadSites();
         await loadAirports();
         initPicker();
         sheetCtl = initSheet();
@@ -967,6 +1010,7 @@
         if (window.CNSScheduler) {
             const cat = { ...(window.CHARGERS_BY_ID || {}) };
             (CNSChargers?.list?.() || []).forEach(c => { cat[c.id] = c; });
+            CNSSites.index(cat); CNSSites.index(window.CHARGERS_BY_ID);
             CNSScheduler.init({ chargers: cat });
         }
     });

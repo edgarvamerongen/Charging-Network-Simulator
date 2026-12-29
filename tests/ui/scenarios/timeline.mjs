@@ -94,6 +94,8 @@ export default async function run(ctx) {
   await install(v2);
   // ---- seed (setup, outside the checks so --only works; the `seed` check only reports it) --------------------------
   const seeded = await ctx.seedNetwork(v2, SEED);
+  // The classic page is the reference of the parity checks and knows no chargers on site: flights as saved before that rule.
+  await v2.eval(`(CNSDemand.saveFolder(CNSDemand.loadFolder().map(({ rule, chargerAt, ...t }) => t)), CNSUI.folderChanged(), CNSUI.render(), 1)`);
   const bad = seeded.filter(s => s.err || !s.added);
   ctx.state.seed = seeded;
   await ctx.check('seed', async () => {

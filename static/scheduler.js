@@ -27,6 +27,8 @@
  *
  * Charge times/energies are sized by the charger the AIRPORT provides (its fleet,
  * assigned via charging.js) — never the trip's own simulation charger.
+ * A charger that stands on site has a plug (sites.js): an aircraft whose plug is known
+ * takes one that fits, or one without a stated plug; if none fits it takes any.
  */
 window.CNSScheduler = (function () {
     const FOLDER_KEY = 'cns_folder', SCHED_KEY = 'cns_schedule', CFG_KEY = 'cns_airport_cfg';
@@ -127,7 +129,8 @@ window.CNSScheduler = (function () {
     function _settingsStamp() {
         // Settings affect every computed phase, so changing them must bust the
         // cache. CNSSettings stores everything under a single key; we hash that.
-        return window.CNSSettings ? CNSSettings.stamp() : '';   // the stored settings + any CNSSettings.whatIf patch
+        return (window.CNSSettings ? CNSSettings.stamp() : '')   // the stored settings + any CNSSettings.whatIf patch
+            + (window.CNSSites ? '¦' + CNSSites.stamp() : '');    // and the power of the chargers on site
     }
     function getContext(ident) {
         const s = (localStorage.getItem(FOLDER_KEY) || '') + '¦' + (localStorage.getItem(CFG_KEY) || '') + '¦' + _settingsStamp();
@@ -140,24 +143,24 @@ window.CNSScheduler = (function () {
         const targetSoc = (window.CNSDemand && CNSDemand.resolveTargetSoc)
             ? CNSDemand.resolveTargetSoc(cfg) : (cfg.fullCharge ? 1.0 : null);
         const trips = tripsAt(ident);
-        // Default fleet = union of every distinct charger used by trips touching
-        // this airport (so a hub with mixed aircraft doesn't get bottlenecked by
+        // Default fleet = what stands there, else the union of every distinct charger used by
+        // trips touching this airport (so a hub with mixed aircraft doesn't get bottlenecked by
         // the first trip's single charger). User-customised cfg wins.
-        const fleetIds = (cfg.chargers && cfg.chargers.length)
-            ? cfg.chargers
-            : (window.CNSDemand && CNSDemand.defaultChargerFleet
-                ? CNSDemand.defaultChargerFleet(trips.map(t => ({ t })))
-                : (trips[0] ? [trips[0].chargerId] : []));
+        const fleetIds = CNSDemand.fleetIds(ident, trips.map(t => ({ t })), cfg);
         const fleet = fleetIds.map(id => catalog[id]).filter(Boolean);
         // Aircraft list: use the cross-airport-aware energy helper so the
         // charger plan reflects the operator's target-SoC choices on both ends.
+        // Where chargers stand on site, or one was chosen for this airport, a flight is timed on that one.
+        const sited = CNSDemand.siteIds(ident, cfg).length > 0, forced = {};
         const aircraft = trips.map((t, i) => {
             const prof = _tripProfile(t);
             // Charger-independent per-airport energy from the engine (planCharging ranks by
             // size, so this only feeds charge time + peak). 0 for a rare unresolvable trip.
             // forcedChargerId → planCharging pins this flight to its chosen
             // charger here (manual-first); the resulting power feeds powers[t.id].
-            return { _i: i, energy: prof ? prof.energyAt(ident) : 0, size: batteryOf(t), forcedChargerId: t.chargerOverride, nChargers: _nChOf(t) };
+            const own = CNSDemand.byRule(t) ? CNSDemand.chargerAt(t, ident, cfg) : null;
+            if (own && own.why === 'chosen' && !t.visit) forced[t.id] = (catalog[own.id] || {}).power_kw || 0;
+            return { _i: i, energy: prof ? prof.energyAt(ident) : 0, size: batteryOf(t), forcedChargerId: t.chargerOverride || (own && sited && fleetIds.includes(own.id) ? own.id : undefined), nChargers: _nChOf(t) };
         });
         const powers = {};
         if (window.CNSCharging && fleet.length) {
@@ -170,8 +173,8 @@ window.CNSScheduler = (function () {
         // The global sim binds each to a pool slot so peak draw can never
         // exceed the installed total (the old anonymous-slot pool let two
         // parallel charges both bill the 400 kW charger → impossible 800 kW).
-        const fleetPowers = fleet.map(c => c.power_kw || 0).sort((a, b) => b - a);
-        return { targetSoc, fullCharge: targetSoc === 1.0, powers, fleetPowers, fleetSize: Math.max(1, fleet.length) };
+        const bays = fleet.map(c => ({ power: c.power_kw || 0, plug: c.plug || '', id: c.id })).sort((a, b) => b.power - a.power);
+        return { targetSoc, fullCharge: targetSoc === 1.0, powers, forced, bays, fleetPowers: bays.map(b => b.power), fleetSize: Math.max(1, fleet.length) };
     }
     function fleetSizeAt(ident) { return getContext(ident).fleetSize; }
 
@@ -211,9 +214,20 @@ window.CNSScheduler = (function () {
     // Nameplate power of the charger a flight manually pinned (forcedChargerId),
     // or 0 when it isn't pinned / the pinned charger isn't in the catalog. The
     // global sim uses this to claim a bay of the pinned power (manual-first).
-    const _forcedPower = (trip) => {
+    // A charger chosen for one airport (trip.chargerAt) is a pin at that airport.
+    const _forcedPower = (trip, ident) => {
         const id = trip && trip.chargerOverride;
-        return (id && catalog[id]) ? (catalog[id].power_kw || 0) : 0;
+        return (id && catalog[id]) ? (catalog[id].power_kw || 0) : getContext(ident).forced[trip.id] || 0;
+    };
+    // The bays of a pinned power, those that fit first; none when the airport doesn't have it.
+    const _pinned = (pool, fit, kw) => {
+        const of = (is) => (kw ? is.filter(i => pool[i].power === kw) : []), own = of(fit);
+        return own.length ? own : of(pool.map((_, i) => i));
+    };
+    // The bays whose plug goes on this aircraft; all of them when none does, or when no plug is known.
+    const _fitting = (pool, L) => {
+        const all = pool.map((_, i) => i), ok = window.CNSSites && pool.some(b => b.plug) ? all.filter(i => CNSSites.fits(L.plane, pool[i])) : all;
+        return ok.length ? ok : all;
     };
 
     // ---------- rotation timeline (airport-driven charge times; viewIdent flags atX) ----------
@@ -260,8 +274,7 @@ window.CNSScheduler = (function () {
         const destArr = prof ? ((prof.charges.find(c => c.ident === trip.destIdent) || {}).arrivalSocFrac ?? null) : null;
         const destPower = _effPower(ctx.chargerAt(trip.destIdent), batt, _maxKwOf(trip));
         const destMin = _chargeMin(destEnergy, destPower, batt, destArr);
-        const forcedPower = _forcedPower(trip);
-        if (destMin > 0) { ph.push({ kind: 'charge', at: 'dest', ident: trip.destIdent, name: trip.destName, atX: viewIdent === trip.destIdent, start: off, dur: destMin, power: destPower, energy: destEnergy, arrivalFrac: destArr, forcedPower, label: 'Charge @ ' + trip.destName }); off += destMin; }
+        if (destMin > 0) { ph.push({ kind: 'charge', at: 'dest', ident: trip.destIdent, name: trip.destName, atX: viewIdent === trip.destIdent, start: off, dur: destMin, power: destPower, energy: destEnergy, arrivalFrac: destArr, forcedPower: _forcedPower(trip, trip.destIdent), label: 'Charge @ ' + trip.destName }); off += destMin; }
 
         if (trip.tripType === 'retour') {
             ph.push({ kind: 'fly', leg: 'back', start: off, dur: legMin(1), label: 'Fly back to ' + trip.originName }); off += legMin(1);
@@ -269,7 +282,7 @@ window.CNSScheduler = (function () {
             const homeArr = prof ? ((prof.charges.find(c => c.ident === trip.originIdent && c.role === 'home') || {}).arrivalSocFrac ?? null) : null;
             const homePower = _effPower(ctx.chargerAt(trip.originIdent), batt, _maxKwOf(trip));
             const homeMin = _chargeMin(homeEnergy, homePower, batt, homeArr);
-            if (homeMin > 0) { ph.push({ kind: 'charge', at: 'home', ident: trip.originIdent, name: trip.originName, atX: viewIdent === trip.originIdent, start: off, dur: homeMin, power: homePower, energy: homeEnergy, arrivalFrac: homeArr, forcedPower, label: 'Recharge @ ' + trip.originName }); off += homeMin; }
+            if (homeMin > 0) { ph.push({ kind: 'charge', at: 'home', ident: trip.originIdent, name: trip.originName, atX: viewIdent === trip.originIdent, start: off, dur: homeMin, power: homePower, energy: homeEnergy, arrivalFrac: homeArr, forcedPower: _forcedPower(trip, trip.originIdent), label: 'Recharge @ ' + trip.originName }); off += homeMin; }
         }
         return { ph, total: off, terminusDepartFrac: prof ? ((prof.charges.find(c => c.isTerminal) || {}).departSocFrac ?? null) : null };
     }
@@ -283,7 +296,7 @@ window.CNSScheduler = (function () {
         const energy = c ? c.energyKwh : num(trip, 'legEnergy'), arrivalFrac = c ? c.arrivalSocFrac : null;
         const power = _effPower(ctx.chargerAt(ident), batt, _maxKwOf(trip)), dur = _chargeMin(energy, power, batt, arrivalFrac);
         const ph = [{ kind: 'fly', leg: 'out', start: 0, dur: fly, label: 'Fly to ' + trip.originName }];
-        if (dur > 0) ph.push({ kind: 'charge', at: 'dest', ident, name: trip.originName, atX: viewIdent === ident, start: fly, dur, power, energy, arrivalFrac, forcedPower: _forcedPower(trip), label: 'Charge @ ' + trip.originName });
+        if (dur > 0) ph.push({ kind: 'charge', at: 'dest', ident, name: trip.originName, atX: viewIdent === ident, start: fly, dur, power, energy, arrivalFrac, forcedPower: _forcedPower(trip, ident), label: 'Charge @ ' + trip.originName });
         return { ph, total: fly + (dur > 0 ? dur : 0), terminusDepartFrac: 1 };
     }
 
@@ -327,7 +340,7 @@ window.CNSScheduler = (function () {
                     kind: 'charge', at: c.role, ident: c.ident, name: c.name,
                     atX: viewIdent === c.ident,
                     atIdx: i + 1,                        // chain index — used by animation.js to position the plane
-                    start: off, dur, power, energy, arrivalFrac: arrFrac, forcedPower: _forcedPower(trip),
+                    start: off, dur, power, energy, arrivalFrac: arrFrac, forcedPower: _forcedPower(trip, c.ident),
                     label: 'Charge @ ' + c.name
                 });
                 off += dur;
@@ -554,8 +567,8 @@ window.CNSScheduler = (function () {
     // The chargers a visit may use: up to the one made for it (its own rating, or the next one up when that isn't
     // there), and any other it can fully use. So a two-seater never holds the megawatt unit; with only smaller
     // chargers here it takes those.
-    function _visitBays(pool, L) {
-        const all = pool.map((_, i) => i), own = +L.trip.chargerPower || 0, up = pool.map(b => b.power).filter(p => p >= own - 1e-9);
+    function _visitBays(pool, L, all) {
+        const own = +L.trip.chargerPower || 0, up = all.map(i => pool[i].power).filter(p => p >= own - 1e-9);
         const top = Math.max(up.length ? Math.min(...up) : Infinity, +L.maxKw || 0);
         return all.filter(i => pool[i].power <= top + 1e-9);
     }
@@ -572,7 +585,7 @@ window.CNSScheduler = (function () {
             const { ph, total } = tripPhases(t, null);     // charges carry .ident
             const starts = _storedStarts(t), kept = loadSched()[t.id] || [];
             const own = starts.map((_, k) => kept.length === starts.length && typeof kept[k] === 'number');   // fixed by the user, not only by its spread
-            const base = { trip: t, ph, total, cap: batteryOf(t), nCh: _nChOf(t), maxKw: _maxKwOf(t) };
+            const base = { trip: t, ph, total, cap: batteryOf(t), nCh: _nChOf(t), maxKw: _maxKwOf(t), plane: _planeOf(t) };
             if (fleetSeparate(t) && starts.length > 1) {
                 // Separate aircraft (fleet) → one lane each, can fly in parallel.
                 starts.forEach((d, k) => lanes.push({ ...base, desired: [d], own: [own[k]], planeIdx: k + 1, planeTotal: starts.length, schedSlot: k }));
@@ -592,9 +605,8 @@ window.CNSScheduler = (function () {
         const pools = {};
         const poolOf = (ident) => {
             if (!pools[ident]) {
-                const fp = getContext(ident).fleetPowers;
-                const powers = (fp && fp.length) ? fp : [0];
-                pools[ident] = powers.map(p => ({ power: p, busy: [] }));
+                const fleet = getContext(ident).bays;
+                pools[ident] = (fleet.length ? fleet : [{ power: 0 }]).map(b => ({ ...b, busy: [] }));
             }
             return pools[ident];
         };
@@ -669,10 +681,10 @@ window.CNSScheduler = (function () {
                 // MANUAL-FIRST: a flight that pinned a charger only considers bays of
                 // that power. A pin whose charger isn't in this airport's fleet matches
                 // none and falls back to every bay, so it can never deadlock the sim.
-                let bays = pool.map((_, i) => i);
-                const pinned = cph.forcedPower ? bays.filter(i => pool[i].power === cph.forcedPower) : [];
+                let bays = _fitting(pool, L);
+                const pinned = _pinned(pool, bays, cph.forcedPower);
                 if (pinned.length) bays = pinned;
-                else if (L.trip.visit) bays = _visitBays(pool, L);
+                else if (L.trip.visit) bays = _visitBays(pool, L, bays);
                 // A multi-charger aircraft (L.nCh > 1, catalog simultaneous_charging)
                 // claims up to nCh DISTINCT bays at once — all occupied for the same
                 // (shorter) duration, combined draw.
@@ -814,7 +826,7 @@ window.CNSScheduler = (function () {
                 atIdx: p.atIdx, label: p.label, wait: 0, queue: 0, slow: 0 })),
         })) }));
         const pools = {};
-        Object.keys(plan.pools).forEach(id => { pools[id] = plan.pools[id].map(b => ({ power: b.power, busy: false })); });
+        Object.keys(plan.pools).forEach(id => { pools[id] = plan.pools[id].map(b => ({ power: b.power, plug: b.plug, busy: false })); });
         const queue = {}, active = {};   // per airport: waiting charges (arrival order), sharing sessions (limited airports)
         const ev = [];                    // { t, seq, fn } by time, then insertion
         let seq = 0;
@@ -849,13 +861,13 @@ window.CNSScheduler = (function () {
             for (let n = 0; n < q.length; n++) {
                 const w = q[n], L = lanes[w.li], rot = L.rotations[w.k], tp = rot.tpl.ph[w.pi], ph = rot.phases[w.pi];
                 if (t < w.notBefore - 1e-9) { arm(id, w.notBefore); continue; }   // a charger may free up before then
-                let bays = pool.map((_, i) => i);
-                const pinned = tp.forcedPower ? bays.filter(i => pool[i].power === tp.forcedPower) : [];
+                let bays = _fitting(pool, L);
+                const pinned = _pinned(pool, bays, tp.forcedPower);
                 if (pinned.length) bays = pinned;
                 const want = Math.max(1, Math.min(L.nCh || 1, bays.length)), free = bays.filter(i => !pool[i].busy).sort((a, b) => pool[b].power - pool[a].power);
                 // the charger(s) the plan gave it, else free ones of the same power (never a faster one it wasn't planned on)
                 const pb = rot.plannedBays[w.pi], set = [];
-                if (pb && pb.length) { const left = free.slice(); pb.forEach(i => { const j = left.includes(i) ? i : left.find(f => pool[f].power === pool[i].power); if (j != null) { set.push(j); left.splice(left.indexOf(j), 1); } }); if (set.length < pb.length) continue; }
+                if (pb && pb.length) { const left = free.slice(); pb.forEach(i => { const j = left.includes(i) ? i : left.find(f => pool[f].power === pool[i].power && pool[f].plug === pool[i].plug); if (j != null) { set.push(j); left.splice(left.indexOf(j), 1); } }); if (set.length < pb.length) continue; }
                 else { if (free.length < want) continue; set.push(...free.slice(0, want)); }
                 set.forEach(i => { pool[i].busy = true; });
                 q.splice(n, 1); n--;
@@ -929,6 +941,30 @@ window.CNSScheduler = (function () {
             const free = _simulate(), limits = gridLimits();
             return { lanes: _fly(free, limits), pools: free.pools, free, smart: { limits }, curves: {} };
         });
+    }
+
+    /** The chargers the day puts a trip on at an airport: their ids, in the order it first takes them, and the power (kW) its
+        first charge there draws from. Nothing for a trip that is not flown or charges nothing there. The planned day: a grid
+        limit slows a charge, it does not move it. The report, the workbook and the airport card name these. */
+    function usedAt(trip, ident) {
+        const g = runGlobal(), ids = []; let kw = 0;
+        g.free.lanes.filter(L => L.trip.id === trip.id).forEach(L => L.rotations.forEach(r => r.phases.forEach(p => {
+            if (!p.bays || p.ident !== ident || !(p.dur > 0)) return;
+            const on = p.bays.map(b => g.pools[ident][b]); if (!ids.length) kw = on.reduce((s, b) => s + b.power, 0);
+            on.forEach(b => { if (b.id && !ids.includes(b.id)) ids.push(b.id); });
+        })));
+        return { ids, kw };
+    }
+
+    /** The aircraft the day puts on a charger whose plug does not go on them, because none here does or because that one was
+        chosen for them: [{ plane, name, ids }]. */
+    function misfitsAt(ident) {
+        const out = []; if (!window.CNSSites || !getContext(ident).bays.some(b => b.plug)) return out;
+        tripsAt(ident).forEach(t => {
+            const plane = _planeOf(t), ids = usedAt(t, ident).ids.filter(id => !CNSSites.fits(plane, catalog[id])); if (!ids.length) return;
+            const had = out.find(m => m.plane === plane); if (had) ids.forEach(id => { if (!had.ids.includes(id)) had.ids.push(id); }); else out.push({ plane, name: t.planeName, ids });
+        });
+        return out;
     }
 
     // Per-airport view derived from the global simulation. Returns the lanes
@@ -1226,5 +1262,5 @@ window.CNSScheduler = (function () {
         _stamp = null; _ctx = {}; _globalStamp = null; _globalCache = null;
     }
 
-    return { init, visitArrivals, renderInto, summary, smartAt, gridLimits, loadCurve, tripsAt, phasesAnim, instanceStarts, setTakeoff, releaseAll, fixedCount, roleAt, runGlobal, rotationsAt, tripPhases, whatIfChargers, DAY_START, DAY_END, SPAN };
+    return { init, visitArrivals, renderInto, summary, smartAt, gridLimits, loadCurve, tripsAt, phasesAnim, instanceStarts, setTakeoff, releaseAll, fixedCount, roleAt, runGlobal, rotationsAt, usedAt, misfitsAt, tripPhases, whatIfChargers, DAY_START, DAY_END, SPAN };
 })();

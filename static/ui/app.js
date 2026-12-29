@@ -5,8 +5,10 @@ window.CNSUI = (function () {
   const PLANES = (D.planes || []).slice();
   const CHARGERS = (D.chargers || []).slice();
   const SEED = { origin: 'EHLE', dest: 'EDDF' };
+  // Chargers per airport (ui/onsite.js): chosen for one, on site as an opened link had them, and whose cards are open.
+  const NO_CHOICE = () => ({ chargerAt: {}, siteAs: {}, chargerFor: '' });
   const S = {
-    mode: 'plan', rail: 'form', planeId: null, chargerId: null, editId: null,
+    mode: 'plan', rail: 'form', planeId: null, chargerId: null, editId: null, ...NO_CHOICE(),
     origin: null, dest: null, stops: [], trip: 'one-way', freq: 1, per: 'day',
     result: null, profile: null, busy: false, err: '',
     filter: '',
@@ -28,6 +30,7 @@ window.CNSUI = (function () {
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const nb = s => esc(s).replace(/ /g, '&nbsp;').replace(/,&nbsp;/g, ', ');   // "2 × CCS2 22 kW, 3 × GB/T 22 kW" wraps between the parts only
   const U = () => window.CNSUnits || null;
   const nautical = () => !!(U() && U().isNautical && U().isNautical());
   const km = v => nautical() ? v / 1.852 : v;
@@ -39,6 +42,7 @@ window.CNSUI = (function () {
     dist: v => r(km(v)).toLocaleString('en') + ' ' + ukm(),
     h: min => { const m = r(min); return Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0'); },
     min: m => m >= 60 ? fmt.h(m) + ' h' : r(m) + ' min',
+    long: m => m >= 2880 ? (m / 1440).toFixed(1) + ' days' : fmt.min(m),   // a charge that takes days: a large battery on a small charger
     eur: v => v.toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
     // Units rule (design sweep 2026-09-28, narrowing the round-three megawatt rule): aircraft-scale
     // figures stay in kW / kWh (162 kWh, 320 kW); from 1,000 they read in MW / MWh with one decimal
@@ -160,7 +164,7 @@ window.CNSUI = (function () {
   function syncIndex(obj, list) { Object.keys(obj).forEach(k => { if (!list.some(x => x.id === k)) delete obj[k]; }); list.forEach(x => { obj[x.id] = x; }); return obj; }
   function rebuildIndexes() {
     window.PLANES_BY_ID = syncIndex(window.PLANES_BY_ID || {}, PLANES);
-    window.CHARGERS_BY_ID = syncIndex(window.CHARGERS_BY_ID || {}, CHARGERS);
+    window.CHARGERS_BY_ID = syncIndex(window.CHARGERS_BY_ID || {}, CHARGERS); if (window.CNSSites) window.CNSSites.index(window.CHARGERS_BY_ID);   // and those on site (sites.js), now and later
     window.airportByIdent = AP_BY_ID;       // report.js reads window.airportByIdent — dangling in the classic shell
   }
   window.escHtml = esc;
@@ -174,6 +178,7 @@ window.CNSUI = (function () {
     if (S.mode === 'network') {   // planning starts in the planner; setMode('plan') never re-frames the map
       S.stops = []; if (S.blacklist && S.blacklist.clear) S.blacklist.clear(); S.divertOverrides = {}; S.acText = {};   // the previous session's stops do not ride along
       S.editId = null;   // a new route, not an edit of the network route last opened in Plan
+      Object.assign(S, NO_CHOICE());   // nor the chargers chosen for it
       const dr = $('#drawer'); if (dr) dr.classList.remove('open');                                                   // the timeline gets out of the way
       setMode('plan');
     }
@@ -190,6 +195,7 @@ window.CNSUI = (function () {
     const beta = PLANES.find(p => /^beta/i.test(p.id)) || PLANES[0];
     S.planeId = beta ? beta.id : null;
     const dc = beta && beta.default_charger_id; S.chargerId = (dc && CHARGERS.find(c => c.id === dc)) ? dc : (CHARGERS[0] && CHARGERS[0].id);
+    Object.assign(S, NO_CHOICE());
     // The Lelystad → Frankfurt demo route seeds ONLY when the shell opens; a Reset empties the route
     // (and with it the map) instead of putting the demo back.
     const seed = !opts || opts.seedRoute !== false;
@@ -248,7 +254,8 @@ window.CNSUI = (function () {
   async function _boot() {
     if (window.CNSChargers) { try { await CNSChargers.load(); (CNSChargers.list() || []).forEach(c => { if (!CHARGERS.find(x => x.id === c.id)) CHARGERS.push(Object.assign({ type: 'Custom', image: '' }, c)); }); } catch (e) { console.warn('[v2] custom chargers unavailable', e); } }
     const [aps, assets] = await Promise.all([loadAirports(), fetch('/api/airport-chargers').then(r => r.json()).catch(() => ({}))]);
-    _setAirports(aps); ASSETS = assets || {};
+    ASSETS = assets || {}; if (window.CNSSites) window.CNSSites.load(ASSETS);   // before anything looks a charger up, or a link opens
+    _setAirports(aps);
     if (window.CNSScheduler) CNSScheduler.init({ chargers: window.CHARGERS_BY_ID, onChange: () => render() });
     if (window.CNSAnimation) CNSAnimation.init();
     CNSUI.map.init(); if (CNSUI.planner) CNSUI.planner.initMap();
@@ -281,7 +288,7 @@ window.CNSUI = (function () {
   }
 
   return { S, PLANES, CHARGERS, SEED, D, PROTO, airports: () => AIRPORTS, byId: () => AP_BY_ID, assets: () => ASSETS,
-           $, $$, esc, fmt, perDay, planeShort, shortName, plane, charger, ll, chain, toast, search, aircraft,
+           $, $$, esc, nb, fmt, perDay, planeShort, shortName, plane, charger, ll, chain, toast, search, aircraft,
            planeImg, resolvePlaneId, dispKm,
            render, setMode, boot, rebuildIndexes, folderChanged, modal, _setAirports, _applyDefaults };
 })();

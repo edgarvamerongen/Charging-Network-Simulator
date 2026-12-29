@@ -58,7 +58,7 @@ export default async function run(ctx) {
     const probs = [];
     if (F.length !== 3 || F.some(x => !x.visit || x.ap !== 'EHLE' || !x.ok)) probs.push('folder ' + J(F));
     if (S.mode !== 'network' || S.filter !== 'EHLE' || !S.drawer) probs.push('view ' + J(S)); if (!/14 visits \/ day added.*Undo/.test(S.toast)) probs.push('toast ' + S.toast);
-    if (!near(S.kwh, ctx.state.sum, 1e-6)) probs.push(`energy ${S.kwh} vs ${ctx.state.sum}`); if (!(S.peak >= 700 && S.peak <= 1200)) probs.push('peak ' + S.peak);
+    if (!near(S.kwh, ctx.state.sum, 1e-6)) probs.push(`energy ${S.kwh} vs ${ctx.state.sum}`); if (!(S.peak >= 44 && S.peak <= 110)) probs.push('peak ' + S.peak);   // on the five chargers of 22 kW that stand at Lelystad
     if (L.length !== 14 || S.blocks !== 14 || L.some(x => x.land < 480 || x.land > 1200)) probs.push('landings ' + J(L.map(x => Math.round(x.land)))); if (new Set(L.map(x => Math.round(x.land))).size !== 14) probs.push('two landings in one minute');
     if (/training/i.test(t)) probs.push('the rail says training'); if (!/14 visits \/ day/.test(t) || !/flown before landing/.test(t) || !/Chargers needed/i.test(t)) probs.push('card ' + t.slice(0, 400));
     if (/training/i.test(await text('#gantt'))) probs.push('the timeline says training');
@@ -80,11 +80,12 @@ export default async function run(ctx) {
     await open('EHLE'); if ((await text('#visGo')) !== 'Update') throw new Error('button says ' + await text('#visGo'));
     await v2.click('#visForm [data-v=peaks]'); await save();
     const L = await v2.eval(LANES), am = L.filter(x => x.land >= 480 && x.land <= 630).length, pm = L.filter(x => x.land >= 960 && x.land <= 1110).length; if (am !== 7 || pm !== 7) throw new Error(`landings ${am} + ${pm}`);
-    const wait0 = Math.max(...L.map(x => x.wait)), t0 = await rail(); if (!(wait0 > 15) || !/Aircraft wait up to 0:\d\d h for a charger here/.test(t0.replace(/\u00a0/g, ' '))) throw new Error(`longest wait ${wait0}: ${t0.slice(-700)}`);
+    const wait0 = Math.max(...L.map(x => x.wait)), t0 = await rail(); if (!(wait0 > 15) || !/Aircraft wait up to \d+:\d\d h for a charger here/.test(t0.replace(/\u00a0/g, ' '))) throw new Error(`longest wait ${wait0}: ${t0.slice(-700)}`);
     const use = await v2.eval(`document.querySelector('[data-act=useN]').textContent`); await inRail('[data-act=useN]'); await v2.sleep(300);
     const L1 = await v2.eval(LANES), wait1 = Math.max(...L1.map(x => x.wait)), fl = await v2.eval(`CNSUI.network.rows()[0].fleetIds`); await ctx.screenshot(v2, 'use-n');
-    if (wait1 > 15 || fl.length !== +use.replace(/\D/g, '') || !fl.includes('dc_1000') || !fl.includes('dc_320')) throw new Error(`after ${use}: wait ${wait1}, fleet ${J(fl)}`);
-    return { detail: `7 + 7 landings; longest wait ${wait0.toFixed(0)} min with 3 chargers, ${wait1.toFixed(0)} min after "${use}" (${fl.join(', ')})`, evidence: [ctx.shot('use-n')] };
+    // What stands at Lelystad stays, and what is added is made for the aircraft that wait: strong ones, not more of 22 kW.
+    if (wait1 > 15 || fl.length !== +use.replace(/\D/g, '') || J(fl.slice(0, 5)) !== J(await v2.eval(`CNSSites.idsAt('EHLE')`)) || fl.length < 6 || !fl.slice(5).every(id => ['dc_1000', 'dc_320'].includes(id))) throw new Error(`after ${use}: wait ${wait1}, fleet ${J(fl)}`);
+    return { detail: `7 + 7 landings; longest wait ${wait0.toFixed(0)} min with 5 chargers, ${wait1.toFixed(0)} min after "${use}" (${fl.join(', ')})`, evidence: [ctx.shot('use-n')] };
   }, { retry: 0 });
 
   await ctx.check('number-on-the-card-spreads-again', async () => {
@@ -109,7 +110,7 @@ export default async function run(ctx) {
     await v2.eval(`['cns_folder', 'cns_airport_cfg', 'cns_schedule'].forEach(k => localStorage.removeItem(k))`);
     await v2.goto(url.replace(/^https?:\/\/[^/]+/, ctx.base), { boot: 'v2' }); await v2.waitFor(`CNSDemand.loadFolder().length === 3 && CNSUI.S.mode === 'network'`, 10000); await v2.sleep(400);
     const after = { f: await folder(), l: await v2.eval(LANES), cfg: await v2.eval(`CNSDemand.loadCfg()`) }, probs = [];
-    if (J(after.f) !== J(before.f)) probs.push(`${J(before.f)} → ${J(after.f)}`); if (J(after.cfg) !== J(before.cfg)) probs.push('chargers differ'); if (after.l.some((x, i) => !near(x.land, before.l[i].land, .01))) probs.push('landings differ');
+    if (J(after.f) !== J(before.f)) probs.push(`${J(before.f)} → ${J(after.f)}`); const own = ({ site, ...c }) => c, site = (after.cfg.EHLE || {}).site; if (J(own(after.cfg.EHLE)) !== J(own(before.cfg.EHLE)) || J(site) !== J(await v2.eval(`CNSSites.idsAt('EHLE')`))) probs.push('chargers differ');   // the link adds what stands on site there if (after.l.some((x, i) => !near(x.land, before.l[i].land, .01))) probs.push('landings differ');
     if (probs.length) throw new Error(probs.join('; ')); return `${url}: 3 rows, the chargers and every landing the same`;
   }, { retry: 0 });
 

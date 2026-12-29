@@ -34,9 +34,9 @@ from staticmap import StaticMap, Line, CircleMarker
 #
 # Operating day + revenue/cost assumptions are shared with spreadsheet.py via
 # economics.py so the PDF and XLSX exports never disagree.
-from economics import (DAY_START_MIN as DAY_START, DAY_END_MIN as DAY_END,
+from economics import (basis_note, charger_basis, charger_label, plug_notes, DAY_START_MIN as DAY_START, DAY_END_MIN as DAY_END,
                        REALISATION_LOW, REALISATION_HIGH, PROCUREMENT_EUR_PER_KWH, OPERATING_DAYS_PER_YEAR,
-                       fmt_clock as _fmt_clock, time_windows, average_price)
+                       fmt_clock as _fmt_clock, fmt_day_clock, time_windows, average_price)
 
 # House palette for the energy-mix donut (muted base + accents).
 _DONUT_PALETTE = ['#2563eb', '#F0892B', '#10b981', '#6f42c1', '#0ea5e9',
@@ -214,6 +214,11 @@ def _nice_axis(vmax, target_ticks=4):
 _CURVE_W = 720
 _CURVE_H = 205
 
+def _hour_label(hr):
+    """An hour on a time axis; after midnight it starts again at 00, and the first one says that a day has passed."""
+    return f'{hr % 24:02d}' + ('<tspan font-size="7" dy="-3">+1</tspan>' if hr == 24 else '')
+
+
 def _load_curve_svg(series, peak_kw=None, installed_kw=None):
     """Daily power load profile. `series` is a step function: a list of
     {'t': <minute from 00:00>, 'kw': <number>} breakpoints where the power is
@@ -264,7 +269,7 @@ def _load_curve_svg(series, peak_kw=None, installed_kw=None):
     for hr in range(t0 // 60, last_hour + 1):
         x = px(hr * 60)
         out.append(f'<text x="{x:.1f}" y="{bottom + 14:.1f}" text-anchor="middle" '
-                   f'font-size="9" fill="{_C_MUTED}">{hr:02d}</text>')
+                   f'font-size="9" fill="{_C_MUTED}">{_hour_label(hr)}</text>')
 
     # area + line (step-after)
     area = [f'M {px(t0):.1f} {bottom:.1f}']
@@ -420,7 +425,7 @@ def _gantt_svg(rotations, last_hour=23):
     for hr in range(7, last_hour + 1):
         x = px(hr * 60)
         out.append(f'<text x="{x:.1f}" y="14" font-size="10" fill="{_C_MUTED}" '
-                   f'text-anchor="middle">{hr:02d}</text>')
+                   f'text-anchor="middle">{_hour_label(hr)}</text>')
         out.append(f'<line x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{h - 6}" '
                    f'stroke="{_C_SOFT}" stroke-width="1"/>')
     # frame + label-gutter divider
@@ -452,7 +457,7 @@ def _gantt_svg(rotations, last_hour=23):
                 if start_clock + p['dur'] < DAY_START or start_clock > last_hour * 60:
                     continue
                 x = px(max(start_clock, DAY_START))   # a visit can be in the air before the chart starts
-                w = width_px(min(p['dur'], start_clock + p['dur'] - DAY_START))
+                w = min(width_px(min(p['dur'], start_clock + p['dur'] - DAY_START)), track_x + track_w - x)   # what goes on after the chart stops at its edge
                 kind = p.get('kind', 'fly')
                 color = _PHASE_COLOR.get(kind, _C_MUTED)
                 tooltip = _xml_escape(p.get('label', ''))
@@ -911,9 +916,15 @@ def generate_pdf(payload, css_url, request_root):
     for a in airports:
         a['gantt_svg'] = _gantt_svg(a.get('rotations') or [])
         a['longestWait'] = _longest_wait(a.get('rotations') or [])
-        a['latestEndClock'] = _fmt_clock(float(a.get('latestEnd') or DAY_END))
+        end = float(a.get('latestEnd') or DAY_END)
+        a['latestEndClock'], a['latestEndText'] = fmt_day_clock(end), fmt_day_clock(end, words=True)
+        a['chartStops'] = end > 30 * 60     # both charts end at 06:00 the next morning
         a['visits'] = [c for c in (a.get('contribs') or []) if c.get('tripType') == 'visit']   # expected traffic
         a['chargerCount'] = sum(int(c.get('count') or 1) for c in (a.get('chargers') or []))
+        for c in (a.get('chargers') or []):
+            c['basis'], c['label'] = charger_basis(c), charger_label(c)
+        a['basis'] = basis_note(a.get('chargers'))   # '' for a plan from before the chargers on site: no column, no note
+        a['plug_notes'] = plug_notes(a)
         a['installedKw'] = sum(float(c.get('power_kw') or 0) * int(c.get('count') or 1)
                                for c in (a.get('chargers') or []))
 

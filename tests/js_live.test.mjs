@@ -17,7 +17,7 @@ function load({ now = T0, assets = ASSETS, reply = null } = {}) {
     fetch: async url => { calls.push(url); if (reply instanceof Error) throw reply; return reply || { ok: false, status: 500 }; } };
   window.window = window; vm.createContext(sb);
   const run = f => vm.runInContext(fs.readFileSync(path.join(REPO, 'static', f), 'utf8'), sb);
-  run('state.js'); sb.CNSState = window.CNSState; run('units.js'); sb.CNSUnits = window.CNSUnits; run('ui/app.js');
+  run('state.js'); sb.CNSState = window.CNSState; run('units.js'); sb.CNSUnits = window.CNSUnits; run('sites.js'); run('ui/app.js');
   window.CNSUI.assets = () => assets; sb.document = doc; run('ui/live.js');
   return { L: window.CNSUI.live, clock, calls, setReply: r => { reply = r; } };
 }

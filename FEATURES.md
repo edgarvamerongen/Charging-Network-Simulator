@@ -15,6 +15,28 @@ Escaping on the screens (`UI.esc`) is the second layer: every value of a stored 
 - `static/ui/live.js` (`CNSUI.live`) shows it on the pin, in its popup, on the airport card and in Plan. Every place is a slot (`[data-lv]`) that a poll fills in place: never call `UI.render()` for a new status, it would take the caret out of a field. "now" belongs in the sentence: it says nothing about the arrival time.
 - `CNS_TAP_BASE` points it at another address, `CNS_LIVE_CACHE_S` shortens the minute (harness only). `tests/ui/server.sh` sets both, so UI scenarios use the stub in `tests/ui/scenarios/live.mjs` (port + 900) and never the real provider.
 
+## The charger on site
+
+Rule, for every airport where a flight charges: (1) the charger the user chose for that airport, (2) else one for aircraft that stands there, (3) else the charger the plan assumes (`S.chargerId`: the aircraft's own, or what the user picked for airports without a known one).
+
+- `static/sites.js` (`CNSSites`, pure) holds it: `at(ident)` (one entry per physical charger), `pick(plane, ident, { chosen, assumed, ids })`, `plugOf` / `fits`, `useOf` (what a plug is for: the one place). "Stands there" = use `aircraft` and not `status: construction`.
+- **Power is live.** `ui/live.js` hands every accepted answer to `CNSSites.take`; the power in `airport_chargers.json` counts only where no live source has answered. Free, in use or out of order never changes a plan. The last known power stays for the session. `ui/onsite.js` `moved()` reckons an open plan and the network again and says it in a toast.
+- Ids say what they are: `site_<plug>_<kW>` (`site_ccs2_22`). `CNSSites.entry(id)` makes the catalogue entry, also for a charger that is not there any more, and `index(obj)` keeps `CHARGERS_BY_ID` filled. `UI.CHARGERS` (the cards) never holds them, and `S.chargerId` is never one.
+- A trip planned under the rule has `rule: 'site'`, `chargerId` (the assumed one) and `chargerAt: { ident: id }` (chosen). **A trip or link without that mark is older: its charger counts everywhere and it keeps its numbers** (`tests/goldens/old-networks.golden.json`; never rewrite that file).
+- An airport's cfg: `chargers` (list changed by hand), `by` (`'scenario'`: that list came with a scenario; `'site'`: what is on site, also for older trips), `site` (the chargers on site as a link had them; they hold until the reader takes today's).
+- **Which chargers an airport has is decided in `CNSDemand.fleetIds(ident, contribs, cfg)` only.** The day, the card, the PDF and the workbook ask there; `fleetWhy` gives the reason they print (words in `economics.py`). Never read `cfg.chargers` directly.
+- The day: an aircraft with a known plug takes a charger with that plug or without a stated one, any other only when none fits (`_fitting` in `scheduler.js`). A chosen charger is a pin at that airport. The caches key on `CNSSites.stamp()`.
+- Links: a flight or route carries `cr` (the mark) and `ca` (choices), a route also `cs` (chargers on site), a network `cfg[ident].site`. All go through `cleanBuild`, `cleanRoute` and `cleanStored`.
+- Plan state: `S.chargerAt`, `S.siteAs`, `S.chargerFor` (`ui/app.js`, `NO_CHOICE`). The charger rows are `[data-lv="plan"]` slots that a poll fills in place.
+- "Chargers needed" and "+ Add charger" never repeat or remove a charger on site; they add the one made for the aircraft.
+- The built-in scenarios keep their own chargers: `loadScenario` saves their flights without the mark and gives the airports with a site an explicit list.
+- The phone (`mobile.js`) follows the same rule; its Charger select starts on it and any other choice holds for the whole trip.
+- Plugs of aircraft: `plane.connector` when the catalogue has it, else the small table `PLUGS` in `sites.js` (public facts only).
+- Tests: `js_sites`, `js_sites_network`, `js_sites_ui`, `test_onsite_report.py`, UI scenario `onsite`. Parity checks against the classic page strip `rule` from their flights, because that page knows no chargers on site.
+- Which charger a flight really used is asked with `CNSScheduler.usedAt(trip, ident)`, aircraft on a plug that does not fit with `misfitsAt(ident)`: the PDF, the workbook and the card use these.
+- `cfg[ident].site` or `cs[ident]` as an empty list means "no charger was known when the link was made"; that is not the same as absent.
+- Another aircraft clears `S.chargerAt` through `UI.onsite.newPlane`; call it before you set `S.planeId`.
+
 ## Weather: the forecast on the server
 
 - `weather.py` serves the forecast wind field (`GET /api/weather/field`), `airport_weather.py` the airports' METAR and TAF (`GET /api/weather/airports`), `grib2.py` reads NOAA's files. Both routes are behind the login. The sources are NOAA GFS (NOMADS grib filter) and aviationweather.gov: public domain, no key.
@@ -52,7 +74,7 @@ A visit is a saved trip with `tripType: 'training'` plus `visit: true`: one airp
 
 - Energy and time: `CNSFlight` flies a visit as an ordinary one-way leg (`_visitProfile` calls `simulateTrip`, still air). Put new leg factors in the ordinary leg code and visits follow. Never add a second formula.
 - The day: `CNSScheduler.visitArrivals` spreads the LANDINGS of all types at an airport together. Those times are not stored: in `cns_schedule` a slot is `'spread'` (follows the spread), a number (moved by hand; the LANDING minute) or null (released). A changed number per day spreads again.
-- Chargers: a visit uses the charger made for it (`_visitBays`), so a small aircraft does not hold a megawatt unit. Route flights still take whichever charger finishes first.
+- Chargers: a visit uses the chargers that stand at the airport; where none is known, the charger made for it (`_visitBays`), so a small aircraft does not hold a megawatt unit. Route flights still take whichever charger finishes first.
 - UI: `static/ui/visits.js` (`UI.visits`) holds the dialog, the Visits list on the airport card and the search for the number of chargers; `network.js` draws the table. `openTrip` on a visit opens the dialog, not the planner.
 - PDF and XLSX: `totals.visitsPerDay` exists only when there are visits; without them reports and workbooks keep their text and columns.
 - Tests: `tests/js_visits.test.mjs`, `tests/js_ui_visits.test.mjs`, `tests/test_visits.py`, UI scenario `visits`.

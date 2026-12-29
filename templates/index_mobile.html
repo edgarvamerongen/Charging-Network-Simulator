@@ -207,6 +207,7 @@
             <div class="m-field">
                 <label>Charger</label>
                 <select id="mCharger">
+                    <option value="" selected>At the airport, else the aircraft's own</option>
                     {% for c in chargers %}<option value="{{ c.id }}">{{ c.name }} ({{ c.power_kw|round|int }} kW)</option>{% endfor %}
                 </select>
             </div>
@@ -275,6 +276,7 @@
 <script src="/static/settings.js"></script>
 <script src="/static/planes.js"></script>
 <script src="/static/chargers.js"></script>
+<script src="/static/sites.js"></script>
 <script src="/static/demand.js"></script>
 <script src="/static/routing.js"></script>
 <script src="/static/charging.js"></script>

@@ -72,7 +72,7 @@ export default async function run(ctx) {
 
   await ctx.check('den-helder-never-offers-aircraft-chargers', async () => {
     await v2.press('ArrowDown'); await v2.press('Enter'); await v2.waitFor(`CNSUI.S.dest && CNSUI.S.dest.ident === 'EHKD'`, 3000);
-    const t = await text('#railBody [data-lv=route][data-id=EHKD]'); is(t, 'EHKD Aircraft chargers under construction Cars, landside: 5 of 6 free now', 'Plan line');
+    const t = await text('#railBody .sec:has(.os-why)'); has(t, 'EHKD: aircraft chargers under construction. Planned with:', 'Plan, the charger section'); is(await v2.eval(`document.querySelectorAll('#railBody [data-id=EHKD]').length`), 0, 'live lines about its car chargers in the form');
     await ctx.screenshot(v2, 'plan-ehkd');
     const sim = await ctx.v2Simulate(v2); if (sim.err) throw new Error(sim.err);
     is(await text('#railBody > .lv-route'), 'EHLE 1 of 2 aircraft chargers free now CCS2 · 22 kW EHKD Aircraft chargers under construction Cars, landside: 5 of 6 free now', 'result');

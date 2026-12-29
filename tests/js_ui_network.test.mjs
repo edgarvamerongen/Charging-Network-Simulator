@@ -29,7 +29,7 @@ function shell(settings) {
   Object.assign(S, { document: doc, location: { search: '' }, innerHeight: 900, performance, CSS: { escape: s => s }, WeakMap, setTimeout: f => { late.push(f); return late.length; }, clearTimeout() {}, addEventListener() {}, CNS_DATA: { planes: PLANES, chargers: CHARGERS }, CNSChargers: { get: () => null } });
   S.CNSState.KEYS.units = 'cns_units'; S.CNSState.getRaw = k => S.localStorage.getItem(k); S.CNSState.notify = () => {};
   const run = f => vm.runInContext(read('static', f), S);
-  ['weather.js', 'units.js', 'tariff.js', 'charging.js', 'ui/app.js', 'ui/live.js', 'ui/weather.js', 'ui/windows.js', 'ui/network.js', 'ui/visits.js', 'ui/timeline.js', 'ui/palette.js', 'ui/wind.js', 'ui/winter.js', 'ui/report.js'].forEach(run);
+  ['weather.js', 'units.js', 'tariff.js', 'charging.js', 'sites.js', 'ui/app.js', 'ui/live.js', 'ui/weather.js', 'ui/windows.js', 'ui/network.js', 'ui/visits.js', 'ui/timeline.js', 'ui/palette.js', 'ui/wind.js', 'ui/winter.js', 'ui/report.js'].forEach(run);
   const UI = S.CNSUI, calls = { drawNet: 0 }; UI.map = { drawNet() { calls.drawNet++; }, fitNet() {}, fit() {}, showRoute() {}, hideRoute() {}, drawAlternates() {} }; UI.plan = { render() {}, onFormChange() {} };
   S.CNSSettings.reset(); if (settings) S.CNSSettings.save(settings); UI._setAirports(APS); S.CNSScheduler.init({ chargers: S.CHARGERS_BY_ID }); UI.S.mode = 'network'; UI.S.windDrift = false;   // no canvas here
   const T = { S, UI, el, doc, calls, run,
@@ -202,4 +202,37 @@ test('a stored network with hostile values in any field draws text, not HTML', (
   trips.forEach((t, i) => paths(t).forEach(at => { n++; const what = `trip ${i} ${at.join('.')}`; try { look(trips.map((x, k) => k === i ? poison(x, at) : x), cfg, what); } catch (e) { if (e.code === 'ERR_ASSERTION') throw e; threw.push(`${what}: ${e.message}`); } }));
   paths(cfg.EHLE).forEach(at => { n++; const what = `settings ${at.join('.')}`; try { look(trips, { EHLE: poison(cfg.EHLE, at) }, what); } catch (e) { if (e.code === 'ERR_ASSERTION') throw e; threw.push(`${what}: ${e.message}`); } });
   look(trips, { ...cfg, [BAD]: cfg.EHLE }, 'settings of a hostile code'); assert.ok(n > 100, `${n} fields`); assert.deepEqual(threw, []);
+});
+
+// ---- chargers on site (static/sites.js) on the airport card ----
+const EHSE = { ident: 'EHSE', name: 'Breda Airport', latitude_deg: 51.555, longitude_deg: 4.552, type: 'medium_airport', municipality: 'Breda', iso_country: 'NL' }, RULED = t => ({ ...t, rule: 'site' });
+const sited = () => { const T = shell(); T.UI._setAirports([...APS, EHSE]); T.S.CNSSites.load(JSON.parse(read('airports', 'airport_chargers.json'))); return T; }, act = (act, ap) => { const t = { dataset: { act, ap }, classList: { contains: () => false }, closest: q => (/data-act/.test(q) ? t : null) }; return t; };
+test('a last charge that ends days later says how many', () => {
+  const T = sited(), ends = (trips, id) => { T.put(trips); T.draw(id); T.later(); return text(/Last charge ends<\/td>(.*?)<\/tr>/.exec(T.draw(id))[1]).split(/ (?=\d\d:)/); };
+  const slow = ends(visits(T, [['vaeridion', 3]], 'even', 'EHSE'), 'EHSE'); assert.match(slow[0], /^\d\d:\d\d \+2$/, 'three on one 22 kW: ' + slow); assert.match(slow[1], /^\d\d:\d\d$/);
+  for (const e of [...slow, ...ends(visits(T, [['beta_plane', 2]], 'even', 'EHSE'), 'EHSE'), ...ends(visits(T, [['vaeridion', 9]], 'even', 'EHSE'), 'EHSE')]) assert.match(e, /^([01]\d|2[0-3]):[0-5]\d( \+[1-9]\d*)?$/, 'a time of day: ' + e);
+});
+test('a day that runs over with nobody waiting is not called a delay of 0:00', () => {
+  const T = sited(); T.put([...visits(T, [['pipistrel_velis', 4]]), RULED(route(T, 'EHGG', 'EHLE', 'beta_plane', 1, { tripType: 'one-way', chargerAt: { EHLE: 'dc_22' }, flightTimeH: 1 }))]); T.S.localStorage.setItem('cns_schedule', JSON.stringify({ _v: 2, 'r-EHGG-EHLE': [22 * 60] }));
+  T.draw('EHLE'); T.later(); assert.match(text(T.draw('EHLE')), /Even with \d+ chargers the last charge ends at 04:\d\d \+1, past 23:00: spread the flights or use a faster charger\./); assert.doesNotMatch(T.rail(), /0:00&nbsp;h:/);
+});
+test('+ Add charger: the one made for the largest aircraft that charges here, not for one that only departs', () => {
+  const T = sited(), add = trips => { T.put(trips); T.draw('EHLE'); T.fire('click', act('fleetAdd', 'EHLE')); return T.S.CNSDemand.loadCfg().EHLE.chargers.slice(5); }, off = RULED(route(T, 'EHLE', 'EHGG', 'vaeridion', 1, { tripType: 'one-way' }));
+  assert.deepEqual([...add([RULED(route(T, 'EHGG', 'EHLE', 'pipistrel_velis', 4, { tripType: 'one-way' })), off])], ['dc_22']); assert.deepEqual([...add([off])], ['dc_1000'], 'nothing charges here: any of them');
+  assert.deepEqual([...add([RULED(route(T, 'EHGG', 'EHLE', 'pipistrel_velis', 4, { tripType: 'one-way' })), RULED(route(T, 'EHLE', 'EHGG', 'vaeridion', 1))])], ['dc_1000'], 'a return charges at home');
+});
+test('a plug that does not fit is said on the airport card, and Chargers needed does not call that charger enough', () => {
+  const T = sited(), one = 'The plug at EHSE is GB/T, the Alia CX300 has CCS. Check for an adapter or add another charger.', card = (trips, cfg) => { T.put(trips, cfg); T.draw('EHSE'); T.later(); return text(T.draw('EHSE')); };
+  const visit = card(visits(T, [['beta_plane', 1]], 'even', 'EHSE')); assert.ok(visit.includes(one), visit); assert.match(visit, /The 1 charger here keeps the longest wait under 15 min, but the plug does not fit the Alia CX300\./);
+  const flight = card([RULED(route(T, 'EHGG', 'EHSE', 'beta_plane', 1, { tripType: 'one-way' }))]); assert.ok(flight.includes(one), 'a route too');
+  assert.doesNotMatch(card(visits(T, [['beta_plane', 1]], 'even', 'EHSE'), { EHSE: { chargers: ['site_gbt_22', 'dc_320'] } }), /plug/, 'one that fits stands next to it');
+  assert.doesNotMatch(card(visits(T, [['pipistrel_velis', 2], ['vaeridion', 1]], 'even', 'EHSE')), /plug/, 'it fits, or its plug is not known');
+  assert.doesNotMatch(card([RULED(route(T, 'EHSE', 'EHGG', 'beta_plane', 1, { tripType: 'one-way' }))]), /plug/, 'it only departs here');
+});
+test('opened from a link where no charger was known, while one stands there now: said on the card, with the way to it', () => {
+  const T = sited(), list = visits(T, [['pipistrel_velis', 2]], 'even', 'EHSE'), src = h => text(/<span class="os-src">.*?<\/span>/.exec(h)[0]); T.put(list, { EHSE: { site: [] } }); let h = T.draw('EHSE');
+  assert.deepEqual([...T.row('EHSE').fleetIds], ['dc_22']); assert.equal(src(h), 'Assumed'); assert.ok(text(h).includes('There now: 1 × GB/T 22 kW. Use what stands there now'), text(h));
+  T.fire('click', act('fleetNow', 'EHSE')); h = T.draw('EHSE'); assert.deepEqual([...T.row('EHSE').fleetIds], ['site_gbt_22']); assert.equal(src(h), 'On site today'); assert.doesNotMatch(text(h), /There now/);
+  T.put(list, { EHSE: { site: [], chargers: ['dc_100'] } }); assert.doesNotMatch(text(T.draw('EHSE')), /There now/, 'a list made by hand does not look at it');
+  T.put([RULED(route(T, 'EHLE', 'EHGG', 'beta_plane', 1, { tripType: 'one-way' }))], { EHGG: { site: [] } }); assert.doesNotMatch(text(T.draw('EHGG')), /There now/, 'nothing stands there now either');
 });

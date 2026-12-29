@@ -2,6 +2,11 @@
  * CNSBuildShare — share a whole saved NETWORK (multi-route "build") as one
  * short /s/<slug> link, the sibling of CNSShare (single route, static/share.js).
  *
+ * A flight planned with the chargers on site (sites.js) says so (`cr`), with the chargers chosen for an airport (`ca`); the
+ * airport's cfg then holds the chargers on site as the sender had them (`site`), an empty list where none was known: chargers
+ * that come to stand there later do not move the sender's numbers. A link without `cr` is an older one: its
+ * charger counts everywhere, as it did when it was made.
+ *
  * A build blob is { v:1, k:'build', fl:[...flights...], cfg, sch, ms }, stored
  * verbatim by the existing /api/share slug store. Per flight we keep only the
  * INPUTS (plane, charger, trip type, frequency, origin/destination/stops). The
@@ -32,6 +37,16 @@ window.CNSBuildShare = (function () {
     const _of = (v, max) => { const n = _num(v); return n != null && n >= 0 && n <= max ? n : null; };
     const _list = (v, max) => (Array.isArray(v) ? v.slice(0, max) : []);
     const _obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+    // ---- the chargers on site (sites.js): ids that say what they are, checked by their form ----
+    const SITE = /^site_[a-z0-9]{1,12}_(10000|[1-9]\d{0,3})$/;
+    /** The id of a charger. One on site carries its plug, which must be a plain word too. */
+    const _charger = (v) => (_word(v, ID) && !(v.startsWith('site_') && v.split('_')[1] in {}) ? v : undefined);
+    /** A list of them; an empty one says that none was known. Undefined for anything else, also when nothing in it is sound. */
+    const _sites = (v) => { const l = _list(v, 60).filter((id) => _charger(id) && _word(id, SITE)); return l.length || (Array.isArray(v) && !v.length) ? l : undefined; };
+    /** { code: value } with every value through `read`; what is none is left out. */
+    function _byCode(o, read) { const out = {}; Object.keys(_obj(o)).slice(0, 200).forEach((k) => { const v = _word(k, CODE) && read(o[k]); if (v !== undefined) out[k] = v; }); return out; }
+    const _chosen = (o) => _byCode(o, _charger);
+    const _some = (o) => Object.keys(o).length > 0;
     /** A code of the known form; without one the name takes its place in the lists, so that must be plain text. */
     const _named = (code, name) => (code ? !!_word(code, CODE) : !/[<>"]/.test(name || '') && !(String(name) in {}));
     const _type = (t) => (typeof t === 'string' && _word(t, WORD) && TYPES[t]) || 'one-way';
@@ -56,14 +71,15 @@ window.CNSBuildShare = (function () {
         const t = _type(fl.t), visit = t === 'training' && !!fl.vi, week = fl.fu === 'week';
         const p = _word(fl.p, ID), o = _cleanPoint(fl.o), d = fl.d ? _cleanPoint(fl.d) : undefined, s = _list(fl.s, 500).map(_cleanPoint), cu = fl.cu ? _cleanCustom(fl.cu) : undefined;
         if (!p || !o || d === null || s.includes(null) || cu === null) return null;
-        const out = { id: _word(String(fl.id), ID), p, c: _word(fl.c, ID) || '', t, fn: _freq(fl.fn, week, visit), fu: week ? 'week' : 'day', o };
+        const out = { id: _word(String(fl.id), ID), p, c: _charger(fl.c) || '', t, fn: _freq(fl.fn, week, visit), fu: week ? 'week' : 'day', o };
         if (d) out.d = d;
         if (s.length) out.s = s;
         if (fl.fm === 'shared' || fl.fm === 'separate') out.fm = fl.fm;
-        if (_word(fl.po, ID)) out.po = fl.po;
+        if (_charger(fl.po)) out.po = fl.po;
         if (_word(fl.nd, CODE)) out.nd = fl.nd;
         if (visit) out.vi = { km: _in(_obj(fl.vi).km, 0, 20000, 0), sp: ['peaks', 'auto'].includes(_obj(fl.vi).sp) ? fl.vi.sp : 'even' };
         if (cu) out.cu = cu;
+        if (fl.cr) { const ca = _chosen(fl.ca); out.cr = 1; if (_some(ca)) out.ca = ca; }
         const hours = (h) => _num(h) > 0 && +h <= 100;
         if (Array.isArray(fl.h) ? fl.h.length <= 1002 && fl.h.every(hours) : hours(fl.h)) out.h = Array.isArray(fl.h) ? fl.h.map(Number) : +fl.h;
         return out;
@@ -71,8 +87,10 @@ window.CNSBuildShare = (function () {
     function _cleanCfg(cfg) {
         const out = {};
         Object.keys(_obj(cfg)).slice(0, 2000).forEach((k) => {
-            const c = _obj(cfg[k]), a = {}, ch = _list(c.chargers, 200).filter((id) => _word(id, ID)); if (!_named(null, k)) return;
+            const c = _obj(cfg[k]), a = {}, ch = _list(c.chargers, 200).filter(_charger); if (!_named(null, k)) return;
             if (ch.length) a.chargers = ch;
+            if (_sites(c.site)) a.site = _sites(c.site);
+            if (['scenario', 'site'].includes(c.by)) a.by = c.by;
             if (c.fullCharge === true) a.fullCharge = true;
             if (_num(c.targetDepartureSoc) != null) a.targetDepartureSoc = _in(c.targetDepartureSoc, 0, 1);
             if (_num(c.gridLimitKw) > 0) a.gridLimitKw = _in(c.gridLimitKw, 0, 1e6);
@@ -108,8 +126,8 @@ window.CNSBuildShare = (function () {
     }
     /** A route link (CNSShare schema 1), clean: codes and ids of the known form (the planner looks them up), the rest as above. */
     function cleanRoute(st) {
-        const s = _obj(st), f = _obj(s.f);
-        return { v: SCHEMA, a: _word(s.a, ID), c: _word(s.c, ID), o: _word(s.o, CODE), d: _word(s.d, CODE), s: _list(s.s, 100).filter((id) => _word(id, CODE)), t: _type(s.t), f: { n: Math.max(1, _freq(f.n)), u: f.u === 'week' ? 'week' : 'day' }, ms: _cleanSettings(s.ms) };
+        const s = _obj(st), f = _obj(s.f), ca = _chosen(s.ca), cs = _byCode(s.cs, _sites);
+        return { ...(s.cr ? { cr: 1, ...(_some(ca) ? { ca } : {}), ...(_some(cs) ? { cs } : {}) } : {}), v: SCHEMA, a: _word(s.a, ID), c: _charger(s.c), o: _word(s.o, CODE), d: _word(s.d, CODE), s: _list(s.s, 100).filter((id) => _word(id, CODE)), t: _type(s.t), f: { n: Math.max(1, _freq(f.n)), u: f.u === 'week' ? 'week' : 'day' }, ms: _cleanSettings(s.ms) };
     }
 
     /** The network saved in this browser by the same rules: an earlier version stored links unchecked, and what they brought
@@ -127,14 +145,18 @@ window.CNSBuildShare = (function () {
             if (t.tripType !== undefined && !(_word(t.tripType, WORD) && TYPES[t.tripType])) t.tripType = 'one-way';
             if (typeof t.freqN !== 'number' || visit || !(t.freqN > 0)) t.freqN = _freq(t.freqN, week, visit);
             if (t.freqUnit !== undefined && !week) t.freqUnit = 'day';
-            ['chargerId', 'chargerOverride'].forEach((k) => { if (t[k] !== undefined) one(t, k, _word(t[k], ID)); });
+            ['chargerId', 'chargerOverride'].forEach((k) => { if (t[k] !== undefined) one(t, k, _charger(t[k])); });
+            if (t.rule !== undefined && t.rule !== 'site') delete t.rule;
+            if (t.chargerAt !== undefined) { const at = _chosen(t.chargerAt); one(t, 'chargerAt', _some(at) ? at : undefined); }
             if (visit) Object.assign(t, { trainingRangeKm: _in(t.trainingRangeKm, 0, 20000, 0), spread: ['peaks', 'auto'].includes(t.spread) ? t.spread : 'even' });
             return t;
         });
         if (JSON.stringify(folder) !== JSON.stringify(was)) CNSDemand.saveFolder(folder);
         const old = CNSDemand.loadCfg(), cfg = {};
         Object.keys(_obj(old)).forEach((k) => { const c = old[k]; if (!_named(null, k) || !c || typeof c !== 'object') return;
-            cfg[k] = c.chargers === undefined ? c : { ...c, chargers: _list(c.chargers, 1000).filter((id) => _word(id, ID)) }; });
+            cfg[k] = c.chargers === undefined ? { ...c } : { ...c, chargers: _list(c.chargers, 1000).filter(_charger) };
+            if (c.site !== undefined) one(cfg[k], 'site', _sites(c.site));
+            if (c.by !== undefined && !['scenario', 'site'].includes(c.by)) delete cfg[k].by; });
         if (JSON.stringify(cfg) !== JSON.stringify(old)) CNSDemand.saveCfg(cfg);
     }
 
@@ -148,6 +170,15 @@ window.CNSBuildShare = (function () {
         return p;
     }
 
+    /** The airports' settings with the chargers on site as they are here now, where the network uses them; where none is known
+     *  an empty list, for the flights that would use them. */
+    function _withSites(cfg) {
+        const D = (typeof CNSDemand !== 'undefined') ? CNSDemand : null;
+        if (!D || !D.siteIds || typeof CNSSites === 'undefined') return cfg;
+        const out = { ...cfg };
+        Object.values(D.computeAirports()).forEach((a) => { const c = out[a.ident], ids = D.siteIds(a.ident, c); if (ids.length ? D.fleetIds(a.ident, a.contribs, c).some(CNSSites.isSite) : a.contribs.some((x) => D.byRule(x.t))) out[a.ident] = { ...c, site: ids.slice() }; });
+        return out;
+    }
     // Read the saved network into a build blob (INPUTS only).
     function currentBuild() {
         const D = (typeof CNSDemand !== 'undefined') ? CNSDemand : null;
@@ -170,6 +201,7 @@ window.CNSBuildShare = (function () {
             if (t.fleetMode) rec.fm = t.fleetMode;
             if (t.chargerOverride) rec.po = t.chargerOverride;
             if (t.namedDestIdent) rec.nd = t.namedDestIdent;
+            if (t.rule === 'site') { rec.cr = 1; if (t.chargerAt && Object.keys(t.chargerAt).length) rec.ca = t.chargerAt; }   // planned with the chargers on site
             if (t.visit) rec.vi = { km: +t.trainingRangeKm || 0, sp: t.spread || 'even' };   // expected traffic
             // The flying hours of the sender's day: a route reckoned again gets the engine's, a few minutes more per leg than
             // those of a route fresh from the planner, and the receiver would see other waits and another peak.
@@ -180,7 +212,7 @@ window.CNSBuildShare = (function () {
         });
 
         const blob = { v: SCHEMA, k: 'build', fl };
-        const cfg = (D && D.loadCfg) ? D.loadCfg() : {};
+        const cfg = _withSites((D && D.loadCfg) ? D.loadCfg() : {});
         if (cfg && Object.keys(cfg).length) blob.cfg = cfg;
         const St = (typeof CNSState !== 'undefined') ? CNSState : null;
         const sch = (St && St.getJSON) ? St.getJSON(St.KEYS.sched, {}) : {};
@@ -199,6 +231,7 @@ window.CNSBuildShare = (function () {
         return body;
     }
 
+    const _ruled = (entry, fl) => { if (fl.cr) { entry.rule = 'site'; if (fl.ca) entry.chargerAt = fl.ca; } return entry; };
     // Re-simulate one stored flight → a folder entry (null if it can't fly now).
     async function _restoreFlight(fl, _fetch) {
         const f = _fetch || (typeof fetch !== 'undefined' ? fetch : null);
@@ -225,7 +258,7 @@ window.CNSBuildShare = (function () {
         if (entry && Array.isArray(entry.stops)) {
             entry.stops = entry.stops.map((s) => ({ ...s, _manual: true }));
         }
-        return entry;
+        return _ruled(entry, fl);
     }
 
     // A stored flight's inputs → a folder entry built in the browser (no server round-trip). The caller's
@@ -249,7 +282,7 @@ window.CNSBuildShare = (function () {
         if (fl.nd) e.namedDestIdent = fl.nd;
         if (fl.vi) Object.assign(e, { visit: true, fleetMode: 'separate', trainingRangeKm: fl.vi.km, spread: fl.vi.sp });
         if (fl.cu) Object.assign(e, { custom: true, legVias: fl.cu.lv, closed: fl.cu.cl, customPoints: fl.cu.pts });
-        return e;
+        return _ruled(e, fl);
     }
 
     // Restore a build blob: rebuild every flight (in the browser when

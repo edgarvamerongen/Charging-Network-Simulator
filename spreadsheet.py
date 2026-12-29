@@ -53,7 +53,7 @@ from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.worksheet.hyperlink import Hyperlink
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
-from economics import (DAY_START_MIN, DAY_END_MIN, REALISATION_LOW,
+from economics import (basis_note, charger_basis, charger_label, plug_notes, DAY_START_MIN, DAY_END_MIN, REALISATION_LOW,
                        REALISATION_HIGH, PROCUREMENT_EUR_PER_KWH, OPERATING_DAYS_PER_YEAR,
                        fmt_clock as _clock, time_windows)
 
@@ -204,20 +204,26 @@ class SpreadsheetBuilder:
         r = 4
         self._cell(ws, r, 1, 'INSTALLED CHARGING', bold=True, color=NAVY)
         r += 1
-        self._header_row(ws, r, ['Charger', 'Count', 'Power each (kW)', 'Total (kW)'])
+        note = basis_note(chargers)   # why each charger is in the plan: one column more, last, and only when it is known
+        self._header_row(ws, r, ['Charger', 'Count', 'Power each (kW)', 'Total (kW)'] + (['Why this one'] if note else []))
         ch_first = r + 1
         r += 1
         for c in chargers:
-            self._cell(ws, r, 1, _safe_text(c.get('name')), color=C_INPUT)
+            self._cell(ws, r, 1, _safe_text(charger_label(c)), color=C_INPUT)
             self._cell(ws, r, 2, _num(c.get('count')) or 1, color=C_INPUT, fmt=FMT_NUM)
             self._cell(ws, r, 3, _num(c.get('power_kw')), color=C_INPUT, fmt=FMT_NUM)
             self._cell(ws, r, 4, f'=B{r}*C{r}', color=C_FORMULA, fmt=FMT_KW)
+            if note:
+                self._cell(ws, r, 5, charger_basis(c), color=C_INPUT)
             r += 1
         ch_last = r - 1
         installed_cell = f'D{r}'
         self._cell(ws, r, 1, 'Total installed power', bold=True, color=NAVY)
         self._cell(ws, r, 4, (f'=SUM(D{ch_first}:D{ch_last})' if ch_last >= ch_first else 0),
                    bold=True, color=C_FORMULA, fmt=FMT_KW)
+        for line in ([note] if note else []) + plug_notes(a):
+            r += 1
+            self._cell(ws, r, 1, _safe_text(line), italic=True, size=9, color=C_MUTED)
         r += 2
 
         # --- Contributing flights (energy/flight = value; daily = formula) ---
@@ -433,6 +439,9 @@ class SpreadsheetBuilder:
         visits = any(f.get('tripType') == 'visit' for f in self.flights)
         if visits:   # one column more, last, and only for a plan with expected traffic: every other file keeps its shape
             cols.append('Flown before landing (km)')
+        sites = any(f.get('chargersAt') for f in self.flights)
+        if sites:    # the same for a plan with the chargers on site: which charger at which airport
+            cols.append('Chargers per airport')
         self._header_row(ws, r, cols)
         hdr = r
         r += 1
@@ -445,6 +454,8 @@ class SpreadsheetBuilder:
                     f.get('chargerId'), f.get('chargerName'), _num(f.get('freqN')), f.get('freqUnit')]
             if visits:
                 vals.append(_num(f.get('flownKm')))
+            if sites:
+                vals.append(f.get('chargersAt'))
             for i, v in enumerate(vals, start=1):
                 fmt = FMT_COORD if i in (6, 7, 10, 11) else None
                 self._cell(ws, r, i, _safe_text(v), color=C_INPUT, fmt=fmt)

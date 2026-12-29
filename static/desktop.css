@@ -786,3 +786,28 @@ body.proto .drawer.open{height:var(--tl-h,40vh)}
 .wx-net{padding:9px var(--pad);border-bottom:1px solid var(--line);font-size:12px;line-height:1.45}.wx-net .hint{margin-top:3px}
 .pp .wx-pop{font-size:11.5px;margin-top:6px;max-width:300px}.pp .wx-pop b{font-weight:600}
 /* (end: weather) */
+
+/* ---------- the charger on site ---------- */
+/* planner: a row per airport that has its own charger, the cards for the others under one line */
+.os-tools{display:flex;gap:10px}
+.os-row{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:2px 8px;align-items:baseline;padding:8px 0;border-bottom:1px solid var(--line);font-size:12.5px;line-height:1.4}
+.os-row:last-child{border-bottom:0;padding-bottom:0}.lbl+.os-row{padding-top:0}
+.os-row>b{font-size:11px;font-weight:600;letter-spacing:.03em}
+.os-t{font-weight:500}.os-t .num{white-space:nowrap}
+.os-st{font-weight:400;color:var(--muted)}.os-st .lv-m{position:relative;top:1.5px;margin-right:4px}
+.os-back,.os-row .os-now,.os-row .os-warn{grid-column:2/-1;font-size:11.5px}
+.os-back,.os-now{color:var(--muted)}
+.os-warn{color:var(--warn);font-size:11.5px;line-height:1.45}
+.os-now{font-size:11.5px;line-height:1.45}
+.os-cards{padding:0 0 10px 52px;border-bottom:1px solid var(--line)}.os-cards .os-tools{padding-top:8px}
+.os-why{font-size:12px;color:var(--muted);line-height:1.45;padding:8px 0 2px}.lbl+.os-why{padding-top:0}
+/* result */
+.os-notes{padding:9px var(--pad);border-bottom:1px solid var(--line);display:grid;gap:4px}
+.tbl .os-by{display:block;font-size:11px;color:var(--muted)}
+/* airport card */
+.os-h{display:flex;align-items:baseline;gap:10px;min-width:0;flex-wrap:wrap}
+.os-src{font-size:11.5px;color:var(--muted)}.os-src .lnk{margin-left:6px}
+.ap .os-now,.ap .os-warn{margin-top:8px}
+/* expected traffic */
+.vis #visCh{margin-top:4px;font-size:11.5px;line-height:1.45}.vis #visCh:empty{display:none}.vis #visCh b{font-weight:600;color:var(--ink)}
+/* (end: the charger on site) */
