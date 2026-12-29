@@ -13,6 +13,10 @@ LOG="$SCRATCH/server.log"
 PORT="${PORT:-5097}"
 export PORT DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib
 export CNS_CLASSIC=1   # serves the classic shell at /classic, the reference of the parity checks
+# Charger status never leaves this machine either: the provider is the stub of scenarios/live.mjs (nobody there: "unavailable").
+export CNS_TAP_BASE="${CNS_TAP_BASE:-http://127.0.0.1:$((PORT + 900))/api/v1}" CNS_LIVE_CACHE_S="${CNS_LIVE_CACHE_S:-1}"
+# Nor does the weather: NOAA is tests/weather_stub.py, which scenarios/weather-server.mjs starts (nobody there: "does not answer").
+export CNS_NOMADS_BASE="${CNS_NOMADS_BASE:-http://127.0.0.1:$((PORT + 901))/cgi-bin}" CNS_AWC_BASE="${CNS_AWC_BASE:-http://127.0.0.1:$((PORT + 901))/cache}" CNS_WEATHER_DIR="${CNS_WEATHER_DIR:-$SCRATCH/weather}"
 
 alive() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
 health() { curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/healthz" 2>/dev/null; }
@@ -21,6 +25,7 @@ start() {
   if alive; then echo "already running pid $(cat "$PIDFILE") (healthz $(health))"; return 0; fi
   if [ "$(health)" = "200" ]; then echo "port $PORT already serves /healthz but no pidfile — not starting another"; return 1; fi
   mkdir -p "$SCRATCH"
+  rm -rf "$SCRATCH/weather"      # made-up weather of an earlier run
   cd "$W" || exit 1
   nohup ./venv/bin/python app.py > "$LOG" 2>&1 &
   echo $! > "$PIDFILE"

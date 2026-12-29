@@ -44,14 +44,23 @@
           <div class="kpi-value">{{ totals.peakKw|default(none)|fmt_power or '—' }}</div>
           <div class="kpi-label">Network peak</div>
         </td>
+        {% if has_visits %}
+        <td>
+          <div class="kpi-value">{{ visits_per_day }}</div>
+          <div class="kpi-label">Visits / day</div>
+        </td>
+        {% else %}
         <td>
           <div class="kpi-value">{{ totals.airportCount|default(0, true) }}</div>
           <div class="kpi-label">Airports</div>
         </td>
+        {% endif %}
+        {% if totals.flightCount or not has_visits %}
         <td>
           <div class="kpi-value">{{ totals.flightCount|default(0, true) }}</div>
           <div class="kpi-label">Routes</div>
         </td>
+        {% endif %}
         <td>
           <div class="kpi-value">{{ totals.planeCount|default(0, true) }}</div>
           <div class="kpi-label">Aircraft types</div>
@@ -112,15 +121,25 @@
   <p class="lede">
     This plan models the electric-aviation charging demand
     {% if focus_airport %}at <strong>{{ focus_airport }}</strong>{% endif %}
+    {% if has_visits %}
+    from an expected {{ visits_per_day }} visit{{ '' if visits_per_day == '1' else 's' }} a day{% if totals.flightCount %} and
+    {{ totals.flightCount }} scheduled route{{ '' if totals.flightCount == 1 else 's' }}{% endif %},
+    with {{ totals.planeCount|default(0, true) }} aircraft
+    type{{ '' if totals.planeCount == 1 else 's' }}. A visit is an aircraft that lands, charges to full and leaves; its route is not planned.
+    {% else %}
     across a network of {{ totals.airportCount|default(0, true) }}
     airport{{ '' if totals.airportCount == 1 else 's' }},
     {{ totals.flightCount|default(0, true) }} scheduled
     route{{ '' if totals.flightCount == 1 else 's' }} and
     {{ totals.planeCount|default(0, true) }} aircraft
     type{{ '' if totals.planeCount == 1 else 's' }}.
+    {% endif %}
     The network requires <strong>{{ totals.totalDailyKwh|default(none)|fmt_energy or '0 kWh' }}</strong>
     of charging energy per operating day, with a coincident peak of
     <strong>{{ totals.peakKw|default(none)|fmt_power or '0 kW' }}</strong>.
+    {% if scenario.day_only %}
+    The flights are modelled in the wind forecast for {{ scenario.weather }}: the figures are those of one day, not an average or a year.
+    {% endif %}
   </p>
 
   <div class="card avoid-break">
@@ -138,13 +157,14 @@
   <div class="card avoid-break">
     <h3>Revenue &amp; margin scenario</h3>
     {% if scenario %}
+    {% set per = 'day' if scenario.day_only else 'year' %}
     <table class="data-table">
       <thead>
         <tr><th>Assumption / result</th><th class="num">Value</th></tr>
       </thead>
       <tbody>
         <tr>
-          <td>Charging tariff</td>
+          <td>Charging tariff{% if scenario.windowed %} <span class="muted">(average over the day, see the time windows)</span>{% endif %}</td>
           <td class="num">€{{ '%.2f'|format(scenario.tariff|default(0, true)) }} / kWh</td>
         </tr>
         <tr>
@@ -153,11 +173,11 @@
         </tr>
         <tr>
           <td>Energy throughput</td>
-          <td class="num">{{ scenario.daily_kwh|default(none)|fmt_energy or '—' }} / day ·
-              {{ '%.0f'|format(scenario.annual_mwh|default(0, true)) }} MWh / year</td>
+          <td class="num">{{ scenario.daily_kwh|default(none)|fmt_energy or '—' }} / day{% if not scenario.day_only %} ·
+              {{ '%.0f'|format(scenario.annual_mwh|default(0, true)) }} MWh / year{% endif %}</td>
         </tr>
         <tr class="row-strong">
-          <td>Gross charging revenue / year <span class="muted">(100% realisation)</span></td>
+          <td>Gross charging revenue / {{ per }} <span class="muted">(100% realisation)</span></td>
           <td class="num">{{ scenario.gross_rev_year|fmt_money or '—' }}</td>
         </tr>
         <tr>
@@ -167,11 +187,11 @@
               {{ scenario.rev_year_high|fmt_money or '—' }}</td>
         </tr>
         <tr>
-          <td>Energy procurement cost / year</td>
+          <td>Energy procurement cost / {{ per }}</td>
           <td class="num">{{ scenario.energy_cost_year|fmt_money or '—' }}</td>
         </tr>
         <tr class="row-accent">
-          <td>Gross margin band / year</td>
+          <td>Gross margin band / {{ per }}</td>
           <td class="num">{{ scenario.margin_year_low|fmt_money or '—' }} –
               {{ scenario.margin_year_high|fmt_money or '—' }}</td>
         </tr>
@@ -179,7 +199,7 @@
     </table>
     <p class="footnote">Gross margin = tariff minus wholesale procurement, before grid fees,
       demand charges and operating costs. The realisation band reflects off-peak pricing,
-      contracted rates and idle capacity.</p>
+      contracted rates and idle capacity.{% if scenario.day_only %} Per day only: this day's wind says nothing about a year.{% endif %}</p>
     {% else %}
     <p class="lede">No scenario data available.</p>
     {% endif %}
@@ -191,11 +211,15 @@
   <div class="section-kicker">02 · Network</div>
   <h2>Network map</h2>
   <p class="lede">
+    {% if has_visits and not totals.flightCount %}
+    Expected traffic without routes: the map shows the airport where the visiting aircraft land and charge.
+    {% else %}
     {{ totals.flightCount|default(0, true) }} scheduled
     route{{ '' if totals.flightCount == 1 else 's' }} across
     {{ totals.airportCount|default(0, true) }}
     airport{{ '' if totals.airportCount == 1 else 's' }}.
     Terminals are shown in blue, en-route charging stops in green.
+    {% endif %}
   </p>
 
   {% if map_data_uri %}
@@ -270,6 +294,43 @@
     </tr>
   </table>
 
+  {% set left_out = a.contribs|default([], true)|selectattr('noRoute', 'defined')|selectattr('noRoute')|list %}
+  {% if left_out %}
+  <p class="footnote left-out">No route at the current settings, not in these figures:
+    {% for c in left_out %}{{ c.planeName|default('Aircraft', true) }}, {{ c.other|default('', true) }} ({{ '%g'|format(c.freqN|default(0, true)|float) }} / {{ 'week' if c.freqUnit == 'week' else 'day' }}){{ '.' if loop.last else '; ' }}{% endfor %}</p>
+  {% endif %}
+
+  {% if a.visits %}
+  <div class="card avoid-break">
+    <h3>Expected traffic</h3>
+    <table class="data-table">
+      <thead>
+        <tr><th>Aircraft</th><th class="num">Visits</th><th class="num">Flown before landing</th>
+          <th class="num">Energy / visit</th><th class="num">Energy / day</th></tr>
+      </thead>
+      <tbody>
+        {% for v in a.visits %}
+        <tr>
+          <td>{{ v.planeName|default('Aircraft', true) }}</td>
+          <td class="num">{{ '%g'|format(v.freqN|default(0, true)|float) }} / {{ 'week' if v.freqUnit == 'week' else 'day' }}</td>
+          <td class="num">{{ '%.0f'|format(v.flownKm|default(0, true)|float) }} km</td>
+          {% if v.tooFar %}
+          <td class="num" colspan="2">too far on one charge, not counted</td>
+          {% else %}
+          <td class="num">{{ v.energyPerFlight|default(0, true)|fmt_energy or '0 kWh' }}</td>
+          <td class="num">{{ ((v.energyPerFlight|default(0, true)) * (v.flightsPerDay|default(0, true)))|fmt_energy or '0 kWh' }}</td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p class="footnote">Aircraft expected here, without a planned route. The distance flown before landing is an assumption.
+      {% if a.visits[0].spread == 'peaks' %}Half of the landings fall between 08:00 and 10:30, half between 16:00 and 18:30.
+      {% elif a.visits[0].spread == 'auto' %}The landings are placed so that aircraft wait as little as possible.
+      {% else %}The landings are spread between 08:00 and 20:00.{% endif %}</p>
+  </div>
+  {% endif %}
+
   <div class="card avoid-break">
     <h3>Charging equipment</h3>
     {% if a.chargers %}
@@ -298,6 +359,37 @@
     {% endif %}
   </div>
 
+  {% if a.time_windows %}
+  <div class="card avoid-break">
+    <h3>Power and price per time window</h3>
+    <table class="data-table">
+      <thead>
+        <tr><th>Hours</th><th class="num">Max power</th><th class="num">Price / kWh</th><th class="num">Energy / day</th><th class="num">Revenue / day</th></tr>
+      </thead>
+      <tbody>
+        {% for w in a.time_windows %}
+        <tr>
+          <td>{{ w.hours }}</td>
+          <td class="num">{{ 'no limit' if w.kw is none else (w.kw|fmt_power) }}</td>
+          <td class="num">{{ w.price_label }}</td>
+          <td class="num">{{ (w.share * (a.dailyKwh|default(0, true)))|fmt_energy }}</td>
+          <td class="num">{{ (w.share * (a.dailyKwh|default(0, true)) * w.price)|fmt_money }}</td>
+        </tr>
+        {% endfor %}
+        <tr class="row-strong">
+          <td>Day</td><td></td>
+          <td class="num">€{{ '%.2f'|format(a.price) }}</td>
+          <td class="num">{{ a.dailyKwh|default(0, true)|fmt_energy }}</td>
+          <td class="num">{{ ((a.dailyKwh|default(0, true)) * a.price)|fmt_money }}</td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="footnote">{% if a.windows.applied %}Aircraft that charge at the same time share the power of the window; at 0 kW they wait until it ends.
+      {%- else %}The power limits are not applied in these figures: smart charging is switched off.{% endif %}
+      Max power is at the grid connection, the price is per charged kWh.</p>
+  </div>
+  {% endif %}
+
   <div class="card gantt-card">
     <h3>Daily rotation schedule</h3>
     {% if a.gantt_svg %}
@@ -313,11 +405,19 @@
     {% endif %}
   </div>
 
-  <div class="verdict verdict-{{ 'warn' if a.overflow else 'ok' }}">
-    {% if a.overflow %}
+  <div class="verdict verdict-{{ 'warn' if a.overflow or a.longestWait else 'ok' }}">
+    {% if a.windows and a.windows.unfinished %}
+      {{ a.windows.unfinished }} charge{{ '' if a.windows.unfinished == 1 else 's' }} cannot finish:
+      the power limits leave too little for the flights here. Allow more power or reduce flights.
+    {% elif a.overflow %}
       With {{ a.chargerCount|default(0, true) }} charger{{ '' if a.chargerCount == 1 else 's' }}
       ({{ a.installedKw|default(none)|fmt_power or '—' }}) the rotations don't all fit before 23:00 —
       the last finishes {{ a.latestEndClock|default('—', true) }}. Add chargers or reduce flights.
+    {% elif a.longestWait %}
+      {{ a.chargerCount|default(0, true) }} charger{{ '' if a.chargerCount == 1 else 's' }}
+      ({{ a.installedKw|default(none)|fmt_power or '—' }}) finish the day at {{ a.latestEndClock|default('—', true) }}, but aircraft wait
+      up to {{ a.longestWait }} h for one: add a charger or spread the {{ 'landings' if a.visits else 'flights' }}.
+      Peak draw {{ a.peakKw|default(none)|fmt_power or '—' }}.
     {% else %}
       {{ a.chargerCount|default(0, true) }} charger{{ '' if a.chargerCount == 1 else 's' }}
       ({{ a.installedKw|default(none)|fmt_power or '—' }}) handle the day —
@@ -380,7 +480,10 @@
     <p class="meth"><strong>Battery model.</strong> Per-leg energy is <code>battery × distance / range</code>. Every aircraft charges to a global charge target (default 80%), which an airport can override; with no target, the model recharges only the round-trip deficit <code>max(0, 2 × leg − battery)</code> unless Recharge-to-full tops to 100%.</p>
     <p class="meth"><strong>Multi-leg routing.</strong> When one battery can't reach the destination, an A* planner inserts charging stops minimising total distance (optionally biased to a preferred airport size); each stop charges to the target but never below the next leg plus reserve.</p>
     <p class="meth"><strong>Rotation scheduler.</strong> A rotation is one aircraft cycle (depart → charge → return → recharge). One aircraft can't fly two rotations at once and each charger serves one aircraft at a time. Take-offs are placed automatically: an aircraft departs later rather than queue for a charger, and waits only where the day is too full or a take-off was fixed. Delays propagate across the day.</p>
-    <p class="meth"><strong>Disclaimer.</strong> Indicative figures. Real energy use varies with payload, weather, wind, taxi time, reserves, charger efficiency and grid losses — none modelled here. A strategic sizing aid, not a procurement specification.</p>
+    {% if has_visits %}
+    <p class="meth"><strong>Expected traffic.</strong> Where the number of aircraft is known but not their routes, a visit is one leg of the stated distance: the aircraft lands, charges to full and leaves. It uses the charger made for it when that is installed, and waits when that one is taken.</p>
+    {% endif %}
+    <p class="meth"><strong>Disclaimer.</strong> Indicative figures. Real energy use varies with payload, weather, wind, taxi time, reserves, charger efficiency and grid losses — {% if model_factors %}of these, this report only includes {{ model_factors }} (see Simulation settings){% else %}none modelled here{% endif %}. A strategic sizing aid, not a procurement specification.</p>
   </div>
 
   <div class="card avoid-break">
@@ -395,6 +498,10 @@
         'gridDemandFactor':  'Grid demand factor',
         'chargeRate':        'Charging tariff (€/kWh)',
         'turnaroundMin':     'Turnaround time (min)',
+        'wind':              'Wind',
+        'weather':           'Weather',
+        'winter':            'Winter day',
+        'practiceMargin':    'Practice margin (from measured flights)',
     } %}
     <table class="def-table">
       <tbody>
@@ -429,7 +536,7 @@
       <tbody>
         <tr>
           <th>Charging tariff</th>
-          <td>€{{ '%.2f'|format(charge_rate|default(0, true)) }} / kWh</td>
+          <td>€{{ '%.2f'|format(charge_rate|default(0, true)) }} / kWh{% if scenario.windowed %} outside the time windows{% endif %}</td>
         </tr>
         {% if scenario %}
         <tr>
@@ -444,7 +551,7 @@
         {% endif %}
         <tr>
           <th>Operating day</th>
-          <td>07:00 – 23:00, 5 days a week ({{ scenario.operating_days|default(260, true) }} days / year)</td>
+          <td>07:00 – 23:00, {% if scenario.day_only %}one day, in the weather of {{ scenario.weather }}{% else %}5 days a week ({{ scenario.operating_days|default(260, true) }} days / year){% endif %}</td>
         </tr>
       </tbody>
     </table>

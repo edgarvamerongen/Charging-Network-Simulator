@@ -26,6 +26,7 @@ window.CNSDemand = (function () {
 
     // Role this trip plays at `ident`:
     //   'training' — training pattern based at this airport (origin = destination)
+    //   'visit'    — expected traffic: lands here from somewhere unspecified, charges, leaves
     //   'dest'     — the trip arrives here (one-way or retour destination)
     //   'home'     — the trip's home base (retour/circular origin only)
     //   'origin'   — a one-way departure hub: the aircraft leaves FULL, so it
@@ -34,7 +35,7 @@ window.CNSDemand = (function () {
     //   null       — this airport isn't touched by the trip
     function roleAt(trip, ident) {
         if (trip.tripType === 'training') {
-            return trip.originIdent === ident ? 'training' : null;
+            return trip.originIdent === ident ? (trip.visit ? 'visit' : 'training') : null;
         }
         if (trip.destIdent === ident) return 'dest';
         if (trip.originIdent === ident && (trip.tripType === 'retour' || trip.tripType === 'circular')) return 'home';
@@ -115,6 +116,13 @@ window.CNSDemand = (function () {
                     ensure(t.originIdent, t.originName, t.originLat, t.originLon)
                         .contribs.push({ t, role: 'origin', other: t.destName, base: 0 });
                 }
+                return;
+            }
+            // Expected traffic: one contribution, the energy per visit (legEnergy, kept by recompute.js); a visit
+            // that can't be flown brings nothing.
+            if (t.visit) {
+                ensure(t.originIdent, t.originName, t.originLat, t.originLon)
+                    .contribs.push({ t, role: 'visit', other: '', base: t.feasible === false ? 0 : numOf(t, 'legEnergy') });
                 return;
             }
             // Training path: a single contribution at the home base. The base

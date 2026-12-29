@@ -12,16 +12,18 @@
   function saveOpts() { try { const o = CNSState.getJSON(KEY, {}); const rg = document.getElementById('fReachGraph'); try { localStorage.setItem(RG_KEY, rg && rg.checked ? '1' : '0'); } catch (e) {} Object.assign(o, { basemap: BM_TO[S.base] || S.base, fReachGraph: !!(rg && rg.checked), fLarge: S.allowedTypes.includes('large_airport'), fMedium: S.allowedTypes.includes('medium_airport'), fSmall: S.allowedTypes.includes('small_airport'), nrgChargerToggle: S.showAssets, fSavedRoutes: S.showNet, fAlternates: S.showAlternates, flightLabelToggle: S.showLabels, fTracks: !!S.showTracks, fGlobe: S.globe !== false, fWindDrift: S.windDrift !== false }); CNSState.setJSON(KEY, o); } catch (e) {} }
   document.addEventListener('DOMContentLoaded', loadOpts);
   // ---- topbar ----------------------------------------------------------------
+  const MENU = { mapBtn: 'mapDd', shareBtn: 'shareDd', expBtn: 'expDd', helpBtn: 'helpDd' };   // Wind and Winter keep their own
   document.addEventListener('click', e => {
-    const dd = { mapBtn: 'mapDd', shareBtn: 'shareDd', expBtn: 'expDd', helpBtn: 'helpDd' }; const tb = e.target.closest('#mapBtn,#shareBtn,#expBtn,#helpBtn');
-    $$('.dd').forEach(x => { if (!(tb && x.id === dd[tb.id]) && !x.contains(e.target)) x.classList.remove('open'); });
-    if (tb) { $('#' + dd[tb.id]).classList.toggle('open'); return; }
+    const tb = e.target.closest('#mapBtn,#shareBtn,#expBtn,#helpBtn');
+    $$('.dd').forEach(x => { if (!(tb && x.id === MENU[tb.id]) && !x.contains(e.target)) x.classList.remove('open'); });
+    if (tb) { $('#' + MENU[tb.id]).classList.toggle('open'); return; }
     const b = e.target.closest('#mapDd [data-base]'); if (b) { UI.map.setBase(b.dataset.base); $$('#mapDd [data-base]').forEach(x => x.classList.toggle('on', x === b)); saveOpts(); return; }
     const u = e.target.closest('#unitSeg button'); if (u) { setUnits(u.dataset.u); return; }
     const x = e.target.closest('#expDd [data-exp],#shareDd [data-exp]'); if (x) { $$('.dd').forEach(d => d.classList.remove('open')); runExport(x.dataset.exp, x); return; }
     if (e.target.closest('#helpDd button,#helpDd a')) $$('.dd').forEach(d => d.classList.remove('open'));   // tour.js starts the tour on #tourBtn
     if (e.target.closest('#kbdHint')) open('');
   });
+  document.addEventListener('keydown', e => { const b = e.key === 'Escape' && Object.keys(MENU).find(k => $('#' + MENU[k]).classList.contains('open')); if (b) { $('#' + MENU[b]).classList.remove('open'); $('#' + b).focus(); } });
   document.addEventListener('change', e => { const t = e.target;
     if (t.classList && t.classList.contains('airport-filter')) { S.allowedTypes = $$('.airport-filter').filter(c => c.checked).map(c => c.value); UI.map.applyVisibility(); saveOpts(); UI.plan.onFormChange(false); }
     if (t.id === 'nrgChargerToggle') { S.showAssets = t.checked; UI.map.drawAssets(); saveOpts(); UI.plan.onFormChange(false); }
@@ -33,6 +35,7 @@
     if (t.id === 'fWindDrift') { S.windDrift = t.checked; saveOpts(); if (UI.wind) UI.wind.sync(); }
     if (t.id === 'fReachGraph') saveOpts(); });
   function runExport(kind, btn) {
+    if (UI.navexport && UI.navexport.run(kind)) return;   // the files for flight planning apps
     if (kind === 'xlsx' && window.CNSSpreadsheet) return CNSSpreadsheet.export(btn);
     if (kind === 'share') return UI.share.copyRouteLink();
     if (kind === 'build') return UI.share.copyBuildLink();
@@ -64,19 +67,31 @@
     if (!actsFirst) pushActs();
     return L.slice(0, 14);
   }
+  /** A model switch that also stands in the topbar or in Model settings, named as there. */
+  function toggle(key, name) { const on = !!CNSSettings.loadAll()[key].enabled; return [`${name}: turn ${on ? 'off' : 'on'}`, () => { CNSSettings.save({ [key]: { enabled: !on } }); UI.toast(`${name} is ${on ? 'off' : 'on'}`); }]; }
+  /** The Weather control has three states: off, a wind by hand, the forecast. */
+  function weatherActions() {
+    const w = CNSSettings.loadAll().wind, set = (m, text) => () => { UI.weather.setMode(m); UI.toast(text); };
+    return !w.enabled ? [['Weather: fly in the forecast wind', set('live', 'Weather: forecast')], ['Wind by hand: turn on', set('hand', 'Wind by hand is on')]]
+      : [[w.mode === 'live' ? 'Weather: turn the forecast off' : 'Wind by hand: turn off', set('off', 'Weather is off')]];
+  }
   function actions() {
     return [
       ['Simulate the current route', () => { UI.setMode('plan'); UI.plan.simulate(); }, '↵'],
       S.result ? ['Add the result to the network', () => UI.plan.addToNetwork()] : null,
       [S.mode === 'network' ? 'Switch to Plan mode' : 'Switch to Network mode', () => UI.setMode(S.mode === 'network' ? 'plan' : 'network'), 'N'],
       [S.mode === 'network' ? 'Fit the map to the network' : 'Fit the map to the route', () => UI.map.fit(), 'F'],
+      ['Expected traffic (visits): charging demand without routes', () => UI.visits.openHere()],
       ['Basemap: Light', () => $('#mapDd [data-base=light]').click()], ['Basemap: Street', () => $('#mapDd [data-base=street]').click()], ['Basemap: Satellite', () => $('#mapDd [data-base=sat]').click()],
       ['Units: kilometres', () => setUnits('km')], ['Units: nautical miles', () => setUnits('nm')],
       ['Export demand workbook (XLSX)', () => runExport('xlsx', $('#expBtn')), '⇧X'], ['Share this route', () => runExport('share'), '⇧L'], ['Share the network build', () => runExport('build')],
       ['Reset the route form', () => { UI.setMode('plan'); UI.plan.resetForm(); }],
+      ...weatherActions(), toggle('winter', 'Winter'), toggle('practiceMargin', 'Practice margin'),
       ['Model settings', () => UI.settings.open()], ['Take the tour', () => UI.tour.start()], ['Export advisory report (PDF)', () => UI.report.pick(), '⇧P'],
+      ...(UI.navexport ? UI.navexport.actions() : []),
       ['Load scenario: Hub base', () => UI.network.loadScenario('hub')], ['Load scenario: Regional network', () => UI.network.loadScenario('regional')], ['Load scenario: Training school', () => UI.network.loadScenario('training')],
       S.filter ? ['Show all airports', () => { S.filter = ''; S.openAp = {}; UI.render(); UI.map.drawNet(); UI.map.fitNet(); }] : null,
+      ['Open the aircraft catalogue', () => window.open('/catalog', '_blank', 'noopener')],
       ['Open the demand timeline', () => { $('#drawer').classList.add('open'); UI.timeline.render(); }],
       [UI.PROTO ? 'Leave the prototype' : 'Open the prototype: fixed panels, live result, charger sizing', () => { location.search = UI.PROTO ? '' : '?proto'; }],
     ].filter(Boolean);

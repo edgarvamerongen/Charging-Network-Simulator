@@ -29,6 +29,13 @@ redraw if the series is edited.
 v2 vs v1 (breaking → version bump): the five category sheets merged into
 `Data`; `tblSettings` changed from key/value rows to a SINGLE-ROW table (one
 column per setting); About sheet folded into `Data`.
+
+`tblSettings` grows at its RIGHT end only: a reader finds a setting by its
+header, so a new column breaks no reader (no version bump). Wind, the winter day
+and the practice margin add their columns only when they are on (they changed the
+numbers); a workbook without those columns was made without them. The forecast of
+one day (payload `dayOnly`) adds its own, and the workbook then has no figures per
+year: no `Operating days / year`, and the Overview stands per day.
 """
 import io
 from datetime import datetime
@@ -48,7 +55,7 @@ from openpyxl.worksheet.table import Table, TableStyleInfo
 
 from economics import (DAY_START_MIN, DAY_END_MIN, REALISATION_LOW,
                        REALISATION_HIGH, PROCUREMENT_EUR_PER_KWH, OPERATING_DAYS_PER_YEAR,
-                       fmt_clock as _clock)
+                       fmt_clock as _clock, time_windows)
 
 FORMAT_NAME = 'NRG2FLY Charging Network Simulator — workbook'
 FORMAT_VERSION = 'CNS Workbook v2'
@@ -77,6 +84,7 @@ FMT_KWH = '#,##0 "kWh"'
 FMT_KW = '#,##0 "kW"'
 FMT_EUR = '€#,##0'
 FMT_PCT = '0.0%'
+FMT_SHARE = '0%'
 FMT_COORD = '0.0000'
 FMT_NUM = '#,##0'
 FMT_TIME = 'hh:mm'
@@ -98,6 +106,7 @@ class SpreadsheetBuilder:
         self.chargers = self.p.get('chargers') or []
         self.flights = self.p.get('flightsFull') or self.p.get('flights') or []
         self.settings = self.p.get('modelSettings') or {}
+        self.day_only = self.p.get('dayOnly') is True   # one day's weather (CNSWeather.dayOnly): no figures per year
         try:
             self.tariff = float(self.p.get('chargeRate'))
         except (TypeError, ValueError):
@@ -147,8 +156,8 @@ class SpreadsheetBuilder:
             ws.column_dimensions[get_column_letter(i)].width = w
 
     def _tab(self, raw):
-        """A valid, unique worksheet tab name (≤31 chars, no []:*?/\\)."""
-        base = ''.join(ch for ch in str(raw or 'Airport') if ch not in '[]:*?/\\').strip()[:31] or 'Airport'
+        """A valid, unique worksheet tab name (≤31 chars, no []:*?/\\, and no ' because formulas quote it)."""
+        base = ''.join(ch for ch in str(raw or 'Airport') if ch not in "[]:*?/\\'").strip()[:31] or 'Airport'
         name, i = base, 2
         while name.lower() in self._tab_names:
             suffix = f' ({i})'
@@ -225,6 +234,10 @@ class SpreadsheetBuilder:
             route = {'HOME': f'{role} → {other} & back', 'ORIGIN': f'{role} → {other}',
                      'STOP': f'{role} on {other}'}.get(role, f'{role} from {other}')
             trip = ('Return' if c.get('tripType') == 'retour' else 'One-way') + (' · multi-leg' if c.get('multiLeg') else '')
+            if c.get('tripType') == 'visit':   # expected traffic: no route, only the distance flown before landing
+                route, trip = f'VISIT, {_num(c.get("flownKm")) or 0:.0f} km flown before landing', 'Visit'
+            if c.get('tooFar') or c.get('noRoute'):   # counted with 0 kWh, as in the app
+                route += ' (too far on one charge)' if c.get('tooFar') else ' (no route at the current settings)'
             self._cell(ws, r, 1, _safe_text(route))
             self._cell(ws, r, 2, _safe_text(c.get('planeName')))
             self._cell(ws, r, 3, trip)
@@ -242,9 +255,15 @@ class SpreadsheetBuilder:
                    bold=True, color=C_FORMULA, fmt=FMT_KWH)
         r += 2
 
+        # --- Time windows (own power limit and price): the revenue adds up per window ---
+        revenue, windows = f'={daily_total_cell}*Settings_tariff', time_windows(a, self.tariff)
+        if windows:
+            r, revenue_cell = self._time_windows(ws, r, windows, daily_total_cell, a['windows'].get('applied'))
+            revenue = f'={revenue_cell}'
+
         # --- KPI header cells (top-right of the title block) ---
         self._cell(ws, 1, 3, 'Revenue/day', bold=True, color=C_MUTED, align='right')
-        self._cell(ws, 1, 4, f'={daily_total_cell}*Settings_tariff', color=C_FORMULA, fmt=FMT_EUR, align='right')
+        self._cell(ws, 1, 4, revenue, color=C_FORMULA, fmt=FMT_EUR, align='right')
         self._cell(ws, 2, 3, 'Peak', bold=True, color=C_MUTED, align='right')
         self._cell(ws, 2, 4, _num(a.get('peakKw')), color=C_INPUT, fmt=FMT_KW, align='right')
         self._cell(ws, 3, 3, 'Daily', bold=True, color=C_MUTED, align='right')
@@ -311,9 +330,39 @@ class SpreadsheetBuilder:
         self._airport_refs.append({
             'ident': ident, 'name': name, 'lat': a.get('lat'), 'lon': a.get('lon'),
             'sheet': ws.title, 'daily': daily_total_cell, 'peak': _num(a.get('peakKw')),
-            'installed': installed_cell,
+            'installed': installed_cell, 'revenue': revenue_cell if windows else None,
         })
         return ws
+
+    def _time_windows(self, ws, r, windows, daily_total_cell, applied):
+        """The airport's time windows as a table: energy = the simulator's share of the day times the daily
+        total, revenue = energy times the window's price (the tariff cell where it has none of its own).
+        Returns (next free row, the cell with the day's revenue)."""
+        self._cell(ws, r, 1, 'TIME WINDOWS', bold=True, color=NAVY)
+        self._cell(ws, r, 2, 'share of energy from the simulator' + ('' if applied else '; smart charging off: power limits not applied'),
+                   italic=True, size=9, color=C_MUTED)
+        r += 1
+        self._header_row(ws, r, ['Hours', 'Max power (kW)', 'Price (EUR/kWh)', 'Share of energy',
+                                 'Energy (kWh)', 'Revenue/day'])
+        first = r + 1
+        for w in windows:
+            r += 1
+            self._cell(ws, r, 1, w['hours'])
+            self._cell(ws, r, 2, 'no limit' if w['kw'] is None else w['kw'], color=C_INPUT, fmt=FMT_NUM, align='right')
+            if w['own'] is None:
+                self._cell(ws, r, 3, '=Settings_tariff', color=C_LINK, fmt='€0.00')
+            else:
+                self._cell(ws, r, 3, w['own'], color=C_INPUT, fmt='€0.00##')
+            self._cell(ws, r, 4, w['share'], color=C_INPUT, fmt=FMT_PCT)
+            self._cell(ws, r, 5, f'=D{r}*{daily_total_cell}', color=C_FORMULA, fmt=FMT_NUM)
+            self._cell(ws, r, 6, f'=E{r}*C{r}', color=C_FORMULA, fmt=FMT_EUR)
+        last = r
+        r += 1
+        self._cell(ws, r, 1, 'Day, average price', bold=True, color=NAVY)
+        self._cell(ws, r, 3, f'=IF(E{r}=0,Settings_tariff,F{r}/E{r})', bold=True, color=C_FORMULA, fmt='€0.00')
+        self._cell(ws, r, 5, f'=SUM(E{first}:E{last})', bold=True, color=C_FORMULA, fmt=FMT_NUM)
+        self._cell(ws, r, 6, f'=SUM(F{first}:F{last})', bold=True, color=C_FORMULA, fmt=FMT_EUR)
+        return r + 2, f'F{r}'
 
     # ---- Data sheet (About block + all five tables) ---------------------------
     def _data_sheet(self):
@@ -365,7 +414,10 @@ class SpreadsheetBuilder:
             self._cell(ws, r, 5, f"={q}!{ref['daily']}", color=C_LINK, fmt=FMT_NUM)
             self._cell(ws, r, 6, ref['peak'], color=C_INPUT, fmt=FMT_NUM)
             self._cell(ws, r, 7, f"={q}!{ref['installed']}", color=C_LINK, fmt=FMT_NUM)
-            self._cell(ws, r, 8, f'=E{r}*Settings_tariff', color=C_FORMULA, fmt=FMT_EUR)
+            if ref['revenue']:
+                self._cell(ws, r, 8, f"={q}!{ref['revenue']}", color=C_LINK, fmt=FMT_EUR)
+            else:
+                self._cell(ws, r, 8, f'=E{r}*Settings_tariff', color=C_FORMULA, fmt=FMT_EUR)
             self._ap_rows.append(r)
             r += 1
         self._ap_first, self._ap_last = first, max(r - 1, first)
@@ -378,6 +430,9 @@ class SpreadsheetBuilder:
         cols = ['Flight ID', 'Aircraft ID', 'Aircraft', 'Origin ICAO', 'Origin', 'Origin Lat',
                 'Origin Lon', 'Dest ICAO', 'Dest', 'Dest Lat', 'Dest Lon', 'Stops (ICAO;…)',
                 'Trip type', 'Multi-leg', 'Charger ID', 'Charger', 'Freq N', 'Freq unit']
+        visits = any(f.get('tripType') == 'visit' for f in self.flights)
+        if visits:   # one column more, last, and only for a plan with expected traffic: every other file keeps its shape
+            cols.append('Flown before landing (km)')
         self._header_row(ws, r, cols)
         hdr = r
         r += 1
@@ -388,6 +443,8 @@ class SpreadsheetBuilder:
                     f.get('destIdent'), f.get('destName'), _num(f.get('destLat')), _num(f.get('destLon')),
                     stops, f.get('tripType'), 'yes' if f.get('multiLeg') else 'no',
                     f.get('chargerId'), f.get('chargerName'), _num(f.get('freqN')), f.get('freqUnit')]
+            if visits:
+                vals.append(_num(f.get('flownKm')))
             for i, v in enumerate(vals, start=1):
                 fmt = FMT_COORD if i in (6, 7, 10, 11) else None
                 self._cell(ws, r, i, _safe_text(v), color=C_INPUT, fmt=fmt)
@@ -450,8 +507,7 @@ class SpreadsheetBuilder:
             ('Realisation low', REALISATION_LOW, FMT_PCT, 'Settings_realisationLow'),
             ('Realisation high', REALISATION_HIGH, FMT_PCT, 'Settings_realisationHigh'),
             ('Procurement (EUR/kWh)', PROCUREMENT_EUR_PER_KWH, '€0.00', 'Settings_procurement'),
-            ('Operating days / year', OPERATING_DAYS_PER_YEAR, FMT_NUM, 'Settings_operatingDays'),
-        ]
+        ] + ([] if self.day_only else [('Operating days / year', OPERATING_DAYS_PER_YEAR, FMT_NUM, 'Settings_operatingDays')]) + self._factor_columns()
         self._header_row(ws, r, [c[0] for c in cols])
         hdr = r
         r += 1
@@ -461,6 +517,21 @@ class SpreadsheetBuilder:
                 self._named(named, 'Data', f'${get_column_letter(i)}${r}')
         self._table(ws, 'tblSettings', hdr, r, 1, len(cols))
         return ws
+
+    def _factor_columns(self):
+        """tblSettings columns for the factors that are on (CNSReport._factors); none when all are off."""
+        known = [('wind', [('Wind from (deg true)', 'fromDeg', FMT_NUM), ('Wind speed (kt)', 'kt', FMT_NUM)]),
+                 ('weather', [('Weather: forecast for', 'valid', None), ('Weather: source', 'source', None),
+                              ('Weather: forecast run', 'run', None), ('Weather: cruise height', 'height', None)]),
+                 ('winter', [('Winter: charging longer', 'chargeSlower', FMT_SHARE),
+                             ('Winter: battery not available', 'capacityLoss', FMT_SHARE)]),
+                 ('practiceMargin', [('Practice margin: energy', 'pct', FMT_SHARE),
+                                     ('Practice margin (min/leg)', 'legMin', FMT_NUM)])]
+        factors = self.p.get('modelFactors')
+        factors = factors if isinstance(factors, dict) else {}
+        value = lambda v, fmt: _num(v) if fmt else (_safe_text(v[:80]) if isinstance(v, str) else None)
+        return [(label, value(f.get(key), fmt), fmt, None) for name, cols in known
+                for f in [factors.get(name)] if isinstance(f, dict) for label, key, fmt in cols]
 
     # ---- Overview --------------------------------------------------------------
     def _overview(self):
@@ -473,14 +544,24 @@ class SpreadsheetBuilder:
         n_first, n_last = self._ap_first, self._ap_last
         daily_col = f"'Data'!$E${n_first}:$E${n_last}"
         peak_col = f"'Data'!$F${n_first}:$F${n_last}"
+        # With time windows somewhere the prices differ per airport: the revenue is the sum of the airports'.
+        windowed = any(ref['revenue'] for ref in self._airport_refs)
+        # In the forecast wind of one day (payload dayOnly) the same lines stand per day: nothing is counted up to a year.
+        days, per = ('', 'day') if self.day_only else ('*Settings_operatingDays', 'year')
+        rev_year = f"SUM('Data'!$H${n_first}:$H${n_last}){days}" if windowed \
+            else f'SUM({daily_col}){days}*Settings_tariff'
+        margin = f'={rev_year}-SUM({daily_col}){days}*Settings_procurement' if windowed \
+            else f'=SUM({daily_col}){days}*(Settings_tariff-Settings_procurement)'
 
         # --- KPI cards: 4 across, navy fill, big white numbers ---
         cards = [
             ('Daily energy', f'=SUM({daily_col})', FMT_KWH),
             ('Peak demand', f'=MAX({peak_col})', FMT_KW),
-            ('Energy / year', f'=SUM({daily_col})*Settings_operatingDays/1000', '#,##0 "MWh"'),
-            ('Gross margin / yr', f'=SUM({daily_col})*Settings_operatingDays*(Settings_tariff-Settings_procurement)', FMT_EUR),
+            ('Energy / year', f'=SUM({daily_col}){days}/1000', '#,##0 "MWh"'),
+            ('Gross margin / yr', margin, FMT_EUR),
         ]
+        if self.day_only:
+            cards[2:] = [('Gross revenue / day', f'={rev_year}', FMT_EUR), ('Gross margin / day', margin, FMT_EUR)]
         col = 1
         for label, formula, fmt in cards:
             self._cell(ws, 3, col, formula, bold=True, size=15, color=WHITE, fill=NAVY,
@@ -492,18 +573,21 @@ class SpreadsheetBuilder:
 
         # --- scenario lines (live formulas) ---
         scen = [
-            ('Gross revenue / year', f'=SUM({daily_col})*Settings_operatingDays*Settings_tariff', FMT_EUR),
-            ('Revenue band (realisation)', f'=SUM({daily_col})*Settings_operatingDays*Settings_tariff*Settings_realisationLow',
-             FMT_EUR),
-            ('Energy cost / year', f'=SUM({daily_col})*Settings_operatingDays*Settings_procurement', FMT_EUR),
+            (f'Gross revenue / {per}', f'={rev_year}', FMT_EUR),
+            ('Revenue band (realisation)', f'={rev_year}*Settings_realisationLow', FMT_EUR),
+            (f'Energy cost / {per}', f'=SUM({daily_col}){days}*Settings_procurement', FMT_EUR),
         ]
         r = 6
+        if self.day_only:
+            factors = self.p.get('modelFactors')
+            weather = factors.get('weather') if isinstance(factors, dict) else None
+            valid = str((weather.get('valid') if isinstance(weather, dict) else None) or 'one day')[:40]
+            self._cell(ws, 2, 1, f'In the wind forecast for {valid}: one day, not a year', italic=True, size=10, color=C_MUTED)
         for label, formula, fmt in scen:
             self._cell(ws, r, 1, label, bold=True, color=NAVY)
             self._cell(ws, r, 2, formula, color=C_FORMULA, fmt=fmt)
             if 'band' in label:
-                self._cell(ws, r, 3, f'=SUM({daily_col})*Settings_operatingDays*Settings_tariff*Settings_realisationHigh',
-                           color=C_FORMULA, fmt=FMT_EUR)
+                self._cell(ws, r, 3, f'={rev_year}*Settings_realisationHigh', color=C_FORMULA, fmt=FMT_EUR)
                 self._cell(ws, r, 4, 'low – high', size=9, color=C_MUTED)
             r += 1
 

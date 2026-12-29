@@ -93,6 +93,7 @@ h3 {
   line-height: 1.5;
   color: var(--muted);
 }
+.footnote.left-out { margin: 0 0 5mm; }   /* between the figures and the first card */
 
 .avoid-break { page-break-inside: avoid; }
 

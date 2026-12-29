@@ -20,6 +20,124 @@ window.CNSBuildShare = (function () {
     'use strict';
     const SCHEMA = 1;
 
+    // ---------- what a link may bring in ----------
+    // Anyone can write a link, and what it holds is stored, reckoned with and printed on every screen. So each value is
+    // checked here, once, before anything else sees it: codes and ids by their form, words from their list, numbers finite
+    // and in range, lists of a sensible length. Names stay the text they are (whatever prints one escapes it).
+    const TYPES = { oneway: 'one-way', 'one-way': 'one-way', retour: 'retour', circular: 'circular', training: 'training' };
+    const CODE = /^[A-Za-z0-9-]{1,12}$/, ID = /^[\w.-]{1,80}$/, WORD = /^[\w:.+-]{0,40}$/;   // all 48,103 airport codes pass CODE
+    const _word = (v, re) => (typeof v === 'string' && re.test(v) && !(v in {}) ? v : undefined);   // `in {}`: "constructor" finds something in any object
+    const _num = (v) => ((typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && isFinite(+v) ? +v : null);
+    const _in = (v, lo, hi, dflt) => { const n = _num(v); return n == null ? dflt : Math.max(lo, Math.min(hi, n)); };
+    const _of = (v, max) => { const n = _num(v); return n != null && n >= 0 && n <= max ? n : null; };
+    const _list = (v, max) => (Array.isArray(v) ? v.slice(0, max) : []);
+    const _obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+    /** A code of the known form; without one the name takes its place in the lists, so that must be plain text. */
+    const _named = (code, name) => (code ? !!_word(code, CODE) : !/[<>"]/.test(name || '') && !(String(name) in {}));
+    const _type = (t) => (typeof t === 'string' && _word(t, WORD) && TYPES[t]) || 'one-way';
+    /** How often: a visit in whole aircraft, at most what its dialog takes; a route may fly less than once a week (an import). */
+    const _freq = (n, week, visit) => (visit ? Math.round(_in(n, 1, week ? 1400 : 200, 1)) : _num(n) > 0 ? Math.min(2000, _num(n)) : 1);
+    const _spot = (la, lo) => (_num(la) != null && _num(lo) != null && Math.abs(la) <= 90 && Math.abs(lo) <= 360 ? { la: +la, lo: +lo } : null);
+
+    function _cleanPoint(p) {
+        const at = p && _spot(p.la, p.lo), n = p && typeof p.n === 'string' ? p.n.slice(0, 120) : '';
+        return at && _named(p.i, n) ? _pt(p.i, n, at.la, at.lo) : null;
+    }
+    /** The turning points of a waypoints route; null when one of them is no place. */
+    function _cleanCustom(cu) {
+        const at = (q) => { const s = q && _spot(q.lat, q.lon); return s && { lat: s.la, lon: s.lo }; };
+        const lv = _list(cu.lv, 200).map((leg) => _list(leg, 200).map(at));
+        const pts = _list(cu.pts, 500).map((q) => (q && q.kind === 'ap' ? (_word(q.ident, CODE) ? { kind: 'ap', ident: q.ident } : null) : at(q) && { kind: 'wp', ...at(q) }));
+        return lv.some((leg) => leg.includes(null) || leg.includes(undefined)) || pts.some((q) => !q) ? null : { lv, cl: !!cu.cl, pts };
+    }
+    /** One flight of a build link, or null when it can't be flown as it stands. */
+    function _cleanFlight(fl) {
+        if (!fl || typeof fl !== 'object') return null;
+        const t = _type(fl.t), visit = t === 'training' && !!fl.vi, week = fl.fu === 'week';
+        const p = _word(fl.p, ID), o = _cleanPoint(fl.o), d = fl.d ? _cleanPoint(fl.d) : undefined, s = _list(fl.s, 500).map(_cleanPoint), cu = fl.cu ? _cleanCustom(fl.cu) : undefined;
+        if (!p || !o || d === null || s.includes(null) || cu === null) return null;
+        const out = { id: _word(String(fl.id), ID), p, c: _word(fl.c, ID) || '', t, fn: _freq(fl.fn, week, visit), fu: week ? 'week' : 'day', o };
+        if (d) out.d = d;
+        if (s.length) out.s = s;
+        if (fl.fm === 'shared' || fl.fm === 'separate') out.fm = fl.fm;
+        if (_word(fl.po, ID)) out.po = fl.po;
+        if (_word(fl.nd, CODE)) out.nd = fl.nd;
+        if (visit) out.vi = { km: _in(_obj(fl.vi).km, 0, 20000, 0), sp: ['peaks', 'auto'].includes(_obj(fl.vi).sp) ? fl.vi.sp : 'even' };
+        if (cu) out.cu = cu;
+        const hours = (h) => _num(h) > 0 && +h <= 100;
+        if (Array.isArray(fl.h) ? fl.h.length <= 1002 && fl.h.every(hours) : hours(fl.h)) out.h = Array.isArray(fl.h) ? fl.h.map(Number) : +fl.h;
+        return out;
+    }
+    function _cleanCfg(cfg) {
+        const out = {};
+        Object.keys(_obj(cfg)).slice(0, 2000).forEach((k) => {
+            const c = _obj(cfg[k]), a = {}, ch = _list(c.chargers, 200).filter((id) => _word(id, ID)); if (!_named(null, k)) return;
+            if (ch.length) a.chargers = ch;
+            if (c.fullCharge === true) a.fullCharge = true;
+            if (_num(c.targetDepartureSoc) != null) a.targetDepartureSoc = _in(c.targetDepartureSoc, 0, 1);
+            if (_num(c.gridLimitKw) > 0) a.gridLimitKw = _in(c.gridLimitKw, 0, 1e6);
+            const w = _list(c.windows, 24).map(_obj).map((x) => ({ from: _of(x.from, 1440), to: _of(x.to, 1440), kw: _of(x.kw, 1e5), eur: _of(x.eur, 10) })).filter((x) => x.from != null && x.to != null);   // the bounds of tariff.js read()
+            if (w.length) a.windows = w;
+            out[k] = a;
+        });
+        return out;
+    }
+    /** The times fixed on the timeline, of the flights that came through: a minute, null or a word per rotation. */
+    function _cleanSched(sch, ids) {
+        const s = _obj(sch), out = s._v === 2 ? { _v: 2 } : {};
+        ids.forEach((id) => { if (Object.prototype.hasOwnProperty.call(s, id) && Array.isArray(s[id])) out[id] = _list(s[id], 2000).map((v) => (typeof v === 'number' ? _in(v, -1440, 2880, null) : _word(v, WORD) || null)); });
+        return out;
+    }
+    /** Model settings: a known one has the type of its default, any other is a plain number, switch or word. */
+    function _cleanSettings(ms) {
+        const def = (typeof CNSSettings !== 'undefined' && CNSSettings.DEFAULTS) || {}, out = {};
+        Object.keys(_obj(ms)).forEach((k) => {
+            if (k in {}) return;
+            out[k] = {};
+            Object.keys(_obj(ms[k])).forEach((f) => { const v = ms[k][f], d = _obj(def[k])[f];
+                if (f in {} || !_word(f, WORD) || (d !== undefined && typeof v !== typeof d)) return;
+                if (v === null || typeof v === 'boolean' || (typeof v === 'number' && Math.abs(v) <= 1e6) || (typeof v === 'string' && WORD.test(v))) out[k][f] = v; });
+        });
+        return out;
+    }
+    /** A build link, clean: `fl` keeps null for a flight that is refused. */
+    function cleanBuild(st) {
+        const used = new Set(), fl = _list(_obj(st).fl, 1000).map(_cleanFlight);
+        fl.forEach((f, i) => { if (!f) return; if (!f.id || used.has(f.id)) f.id = 'link' + i + '_' + Date.now().toString(36); used.add(f.id); });
+        return { v: SCHEMA, k: 'build', fl, cfg: _cleanCfg(st.cfg), sch: _cleanSched(st.sch, used), ms: _cleanSettings(st.ms) };
+    }
+    /** A route link (CNSShare schema 1), clean: codes and ids of the known form (the planner looks them up), the rest as above. */
+    function cleanRoute(st) {
+        const s = _obj(st), f = _obj(s.f);
+        return { v: SCHEMA, a: _word(s.a, ID), c: _word(s.c, ID), o: _word(s.o, CODE), d: _word(s.d, CODE), s: _list(s.s, 100).filter((id) => _word(id, CODE)), t: _type(s.t), f: { n: Math.max(1, _freq(f.n)), u: f.u === 'week' ? 'week' : 'day' }, ms: _cleanSettings(s.ms) };
+    }
+
+    /** The network saved in this browser by the same rules: an earlier version stored links unchecked, and what they brought
+     *  would still reach the screens. Runs once, as the page loads. A trip with a code, place or turning point that is none
+     *  goes; any other value that is none is corrected; a sound trip or airport is left as it was. */
+    function cleanStored() {
+        const was = CNSDemand.loadFolder(), used = new Set(), one = (o, k, v) => { if (v === undefined) delete o[k]; else o[k] = v; };
+        const sound = (t) => [[t.originIdent, t.originName], [t.destIdent, t.destName], [t.namedDestIdent], ...[..._list(t.stops, 1e4), ...(_list(t.charges, 1e4))].map((p) => (p ? [p.ident, p.name] : []))].every((p) => _named(p[0], p[1]))
+            && _list(t.legs, 1e4).every((l) => [_obj(l).from, _obj(l).to].every((p) => !_obj(p).ident || _word(p.ident, CODE)))
+            && [t.originLat, t.originLon, t.destLat, t.destLon].every((v) => v == null || _num(v) != null) && (!t.custom || !!_cleanCustom({ lv: t.legVias, pts: t.customPoints }));
+        const folder = _list(was, 1e4).filter((t) => t && typeof t === 'object' && sound(t)).map((x, i) => {
+            const t = { ...x }, week = t.freqUnit === 'week', visit = !!t.visit;
+            if (!_word(String(t.id), ID) || used.has(t.id)) t.id = 'trip' + i + '_' + Date.now().toString(36);
+            used.add(t.id);
+            if (t.tripType !== undefined && !(_word(t.tripType, WORD) && TYPES[t.tripType])) t.tripType = 'one-way';
+            if (typeof t.freqN !== 'number' || visit || !(t.freqN > 0)) t.freqN = _freq(t.freqN, week, visit);
+            if (t.freqUnit !== undefined && !week) t.freqUnit = 'day';
+            ['chargerId', 'chargerOverride'].forEach((k) => { if (t[k] !== undefined) one(t, k, _word(t[k], ID)); });
+            if (visit) Object.assign(t, { trainingRangeKm: _in(t.trainingRangeKm, 0, 20000, 0), spread: ['peaks', 'auto'].includes(t.spread) ? t.spread : 'even' });
+            return t;
+        });
+        if (JSON.stringify(folder) !== JSON.stringify(was)) CNSDemand.saveFolder(folder);
+        const old = CNSDemand.loadCfg(), cfg = {};
+        Object.keys(_obj(old)).forEach((k) => { const c = old[k]; if (!_named(null, k) || !c || typeof c !== 'object') return;
+            cfg[k] = c.chargers === undefined ? c : { ...c, chargers: _list(c.chargers, 1000).filter((id) => _word(id, ID)) }; });
+        if (JSON.stringify(cfg) !== JSON.stringify(old)) CNSDemand.saveCfg(cfg);
+    }
+
     // Compact point: ident/lat/lon/name, omitting blanks to keep the blob small.
     function _pt(ident, name, lat, lon) {
         const p = {};
@@ -52,6 +170,11 @@ window.CNSBuildShare = (function () {
             if (t.fleetMode) rec.fm = t.fleetMode;
             if (t.chargerOverride) rec.po = t.chargerOverride;
             if (t.namedDestIdent) rec.nd = t.namedDestIdent;
+            if (t.visit) rec.vi = { km: +t.trainingRangeKm || 0, sp: t.spread || 'even' };   // expected traffic
+            // The flying hours of the sender's day: a route reckoned again gets the engine's, a few minutes more per leg than
+            // those of a route fresh from the planner, and the receiver would see other waits and another peak.
+            const h = t.multiLeg ? (t.legs || []).map((l) => l.flight_time_h / (l.air || 1)) : t.visit ? null : t.flightTimeH;
+            if (h != null) rec.h = h;
             if (t.custom) rec.cu = { lv: t.legVias || [], cl: !!t.closed, pts: t.customPoints || [] };
             return rec;
         });
@@ -121,37 +244,42 @@ window.CNSBuildShare = (function () {
             chargerId: fl.c, chargerName: ch.name, chargerPower: ch.power_kw,
             multiLeg: fl.t === 'circular' || stops.length > 0, stops, charges: [], legs: [],
         };
+        if (e.multiLeg) e.legHours = fl.h || []; else if (fl.h != null) e.flightTimeH = fl.h;   // recompute.js flies them
         if (fl.po) e.chargerOverride = fl.po;
         if (fl.nd) e.namedDestIdent = fl.nd;
-        if (fl.cu) Object.assign(e, { custom: true, legVias: fl.cu.lv || [], closed: !!fl.cu.cl, customPoints: fl.cu.pts || [] });
+        if (fl.vi) Object.assign(e, { visit: true, fleetMode: 'separate', trainingRangeKm: fl.vi.km, spread: fl.vi.sp });
+        if (fl.cu) Object.assign(e, { custom: true, legVias: fl.cu.lv, closed: fl.cu.cl, customPoints: fl.cu.pts });
         return e;
     }
 
-    // Restore a build blob: settings first, then rebuild every flight (in the browser when
+    // Restore a build blob: rebuild every flight (in the browser when
     // `local` = { planeById, chargerById } is given, else via /api/simulate in parallel),
-    // replace the folder, and reapply per-airport config + schedule.
+    // then put the sender's plan in place of what was here: the link's settings over the defaults, the folder, the
+    // per-airport config and the schedule, so the receiver reads the sender's figures whatever was on in this browser.
     async function applyBuild(st, _fetch, local) {
         if (!st || st.k !== 'build') return { restored: 0, dropped: 0 };
-        if (st.ms && typeof CNSSettings !== 'undefined' && CNSSettings.save) {
-            try { CNSSettings.save(st.ms); } catch (e) { /* ignore */ }
-        }
-        const specs = Array.isArray(st.fl) ? st.fl : [];
+        const sent = Array.isArray(st.fl) ? st.fl.length : 0; st = cleanBuild(st);
+        const specs = st.fl.filter(Boolean);
         const entries = (local && local.planeById) ? specs.map((fl) => _entryFromSpec(fl, local))
             : await Promise.all(specs.map((fl) => _restoreFlight(fl, _fetch)));
         const ok = entries.filter(Boolean);
-        const dropped = specs.length - ok.length;
-
-        if (typeof CNSDemand !== 'undefined') {
-            if (CNSDemand.saveFolder) CNSDemand.saveFolder(ok);
-            if (st.cfg && CNSDemand.saveCfg) CNSDemand.saveCfg(st.cfg);
-        }
-        if (st.sch && typeof CNSState !== 'undefined' && CNSState.setJSON) {
-            CNSState.setJSON(CNSState.KEYS.sched, st.sch);
-        }
-        if (typeof renderFolder === 'function') renderFolder();
+        const dropped = sent - ok.length;
         if (dropped && typeof CNSShare !== 'undefined' && CNSShare.toast) {
             CNSShare.toast(dropped + ' flight' + (dropped > 1 ? 's' : '') + ' couldn’t be restored — skipped', 4500);
         }
+        if (!ok.length) return { restored: 0, dropped };   // nothing to show: what was here stays
+
+        if (typeof CNSSettings !== 'undefined' && CNSSettings.save) {
+            try { CNSSettings.save(st.ms, true); } catch (e) { /* ignore */ }
+        }
+        if (typeof CNSDemand !== 'undefined') {
+            if (CNSDemand.saveFolder) CNSDemand.saveFolder(ok);
+            if (CNSDemand.saveCfg) CNSDemand.saveCfg(st.cfg);
+        }
+        if (typeof CNSState !== 'undefined' && CNSState.setJSON) {
+            CNSState.setJSON(CNSState.KEYS.sched, st.sch);
+        }
+        if (typeof renderFolder === 'function') renderFolder();
         return { restored: ok.length, dropped };
     }
 
@@ -177,5 +305,7 @@ window.CNSBuildShare = (function () {
         return url;
     }
 
-    return { currentBuild, applyBuild, copyBuildLink, _simPayload, _entryFromSpec, SCHEMA };
+    if (typeof CNSDemand !== 'undefined' && CNSDemand.saveFolder && CNSDemand.saveCfg) { try { cleanStored(); } catch (e) { /* no storage (private mode): nothing was kept */ } }
+
+    return { currentBuild, applyBuild, copyBuildLink, cleanBuild, cleanRoute, cleanStored, _simPayload, _entryFromSpec, SCHEMA };
 })();

@@ -41,12 +41,15 @@ window.CNSAnimation = (function () {
     const fmtTime = (m) => CNSUnits.fmtClock(m);   // single source of truth in units.js
 
     // ---------- icons ----------
-    function planeIcon(svg) {
+    // `at` (visits): the stand, so many pixels from the airport's dot. Several aircraft charge there at once.
+    function planeIcon(svg, at) {
         const inner = svg
             ? `<img src="/pics/plane_svgs/${svg}" style="width:30px;height:30px;display:block">`
             : `<div style="width:14px;height:14px;background:#444;border:2px solid #fff;border-radius:50%"></div>`;
-        return L.divIcon({ className: 'cns-plane-icon', html: `<div class="cns-plane">${inner}</div>`, iconSize: [30, 30], iconAnchor: [15, 15] });
+        return L.divIcon({ className: 'cns-plane-icon', html: `<div class="cns-plane">${inner}</div>`, iconSize: [30, 30], iconAnchor: at ? [15 - at[0], 15 - at[1]] : [15, 15] });
     }
+    /** Stands around the airport: eight on a ring of 34 px, sixteen on the next, and so on. */
+    function stand(i) { let ring = 1; while (i >= ring * 8) { i -= ring * 8; ring++; } const a = (i / (ring * 8)) * 2 * Math.PI - Math.PI / 2; return [Math.cos(a) * 34 * ring, Math.sin(a) * 34 * ring]; }
 
     function ensureStyles() {
         if (document.getElementById('cns-anim-style')) return;
@@ -79,7 +82,13 @@ window.CNSAnimation = (function () {
     function drawContext(ident) {
         const trips = CNSScheduler.tripsAt(ident);
         const pts = [];
+        // Expected traffic has no route to draw: only its airport.
         trips.forEach(t => {
+            if (t.visit) {
+                const o = [+t.originLat, +t.originLon]; pts.push(o);
+                L.circleMarker(o, { radius: 5, color: '#000', weight: 1, fillColor: '#ff7800', fillOpacity: .9 }).bindTooltip(t.originName).addTo(layer);
+                return;
+            }
             const o = [+t.originLat, +t.originLon], d = [+t.destLat, +t.destLon];
             if (t.multiLeg) {
                 // straight polyline through every waypoint; back-leg dashed for retour;
@@ -105,14 +114,24 @@ window.CNSAnimation = (function () {
                 L.circleMarker(p, { radius: 5, color: '#000', weight: 1, fillColor: '#ff7800', fillOpacity: .9 }).bindTooltip(nm).addTo(layer));
             pts.push(o, d);
         });
-        if (pts.length) map.fitBounds(L.latLngBounds(pts).pad(0.25));
+        if (pts.length) map.fitBounds(L.latLngBounds(pts).pad(0.25), trips.every(t => t.visit) ? { maxZoom: 12 } : undefined);
     }
 
     function buildItems(ident) {
         items = [];
+        const parked = [];   // per stand: when it is free again
         CNSScheduler.tripsAt(ident).forEach(t => {
             const o = [+t.originLat, +t.originLon], d = [+t.destLat, +t.destLon];
             if (!isFinite(o[0]) || !isFinite(d[0])) return;
+            if (t.visit) {   // no route to fly: the aircraft shows while it is at the airport, each on a stand of its own
+                CNSScheduler.runGlobal().lanes.filter(l => l.trip.id === t.id).forEach(l => l.rotations.forEach(rot => {
+                    const from = rot.takeoff + rot.phases.filter(p => p.kind === 'fly').reduce((s, p) => s + p.dur, 0), plug = rot.phases.find(p => p.kind === 'charge');
+                    let i = parked.findIndex(end => end <= from); if (i < 0) i = parked.length; parked[i] = rot.end + 1;
+                    const marker = L.marker(o, { icon: planeIcon(t.planeSvg, stand(i)), interactive: false, opacity: 0, zIndexOffset: 1000 }).addTo(layer);
+                    items.push({ trip: t, visit: true, from, to: rot.end, plug: plug ? plug.start : rot.end, marker });
+                }));
+                return;
+            }
             const chain = _chain(t);
             // Per-leg path: single-leg retour uses arcs (visual continuity with the
             // map); everything else is straight segments between adjacent waypoints.
@@ -135,6 +154,11 @@ window.CNSAnimation = (function () {
 
     function update(clock) {
         items.forEach(it => {
+            if (it.visit) {
+                const here = clock >= it.from && clock <= it.to, wrap = here && it.marker.getElement() && it.marker.getElement().querySelector('.cns-plane');
+                it.marker.setOpacity(here ? 1 : 0); if (wrap) wrap.classList.toggle('charging', clock >= it.plug);   // waiting until then
+                return;
+            }
             const lt = clock - it.start;
             if (lt < 0 || lt > it.total) { it.marker.setOpacity(0); return; }
             it.marker.setOpacity(1);

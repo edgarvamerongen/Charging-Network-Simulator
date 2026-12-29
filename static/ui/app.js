@@ -202,7 +202,7 @@ window.CNSUI = (function () {
     const wide = S.mode === 'network' || (S.rail === 'result' && !!S.profile);
     $('#rail').classList.toggle('wide', wide); document.body.classList.toggle('wide-rail', wide);
     if (S.mode === 'network') CNSUI.network.render(); else CNSUI.plan.render();
-    CNSUI.timeline.render(); netCount();
+    CNSUI.timeline.render(); netCount(); if (CNSUI.weather) CNSUI.weather.poke();
     $$('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.mode === S.mode));
   }
   function setMode(m) {
@@ -254,6 +254,10 @@ window.CNSUI = (function () {
     CNSUI.map.init(); if (CNSUI.planner) CNSUI.planner.initMap();
     _applyDefaults(); if (CNSUI.planner) CNSUI.planner.replan();
     render(); CNSUI.map.drawRoute(true); CNSUI.map.drawNet(); CNSUI.map.drawAlternates();
+    if (CNSUI.live) CNSUI.live.start();   // charger status: a first request, then one a minute
+    if (CNSUI.weather) CNSUI.weather.start();   // a forecast that was on when the page was left
+    // Legs stored with a wind before they said how much of it is in their time (recompute.js _storeLeg): reckoned again, once.
+    if (CNSSettings.activeFlags().wind && window.CNSDemand && CNSDemand.loadFolder().some(t => t.multiLeg && (t.legs || []).some(l => !l.air))) CNSUI.network.recomputeAllDebounced();
     if (window.CNSUnits && CNSUnits.onChange) CNSUnits.onChange(() => { render(); CNSUI.map.drawRoute(false); });
     if (window.CNSSettings && CNSSettings.subscribe) CNSSettings.subscribe(() => { if (CNSUI.planner) CNSUI.planner.replan(); if (S.result) CNSUI.plan.resimulate(); render(); CNSUI.map.drawRoute(false); if (CNSUI.network) CNSUI.network.recomputeAllDebounced(); });
     if (CNSUI.tour) CNSUI.tour.maybeWelcome(); if (CNSUI.settings) CNSUI.settings.badge();

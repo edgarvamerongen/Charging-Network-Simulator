@@ -22,6 +22,7 @@
   const regShort = r => r === 'IFR+reserves' ? 'IFR' : r;
   const hasBatt = p => !!(p && +p.battery_kwh > 0);      // a non-charging hybrid has no battery at all
   const reachKm = p => usableKm(p);
+  const marginNow = () => CNSSettings.practiceMargin(), pct = v => Math.round(v * 100);
   const routeFactor = p => (window.CNSSettings && CNSSettings.routingFactor) ? (CNSSettings.routingFactor(p) || 1) : 1;
   function selectPlane(id) { S.planeId = id; S.picking = false; S.availOverride = null; const dc = UI.plane().default_charger_id; if (dc && UI.CHARGERS.find(c => c.id === dc)) S.chargerId = dc; onFormChange(false); }
   function prefsOf(p) { return { label: String(p.profile_label || ''), regime: String(p.regime || ''), propulsion: String(p.propulsion || '') }; }
@@ -46,7 +47,7 @@
       const title = exists ? (r === 'IFR+reserves' ? 'Range incl. IFR reserves' : 'VFR range') : `No ${regShort(r)} profile for this aircraft in the catalog`;
       return `<button data-act="acRegime" data-v="${esc(r)}" class="${on ? 'on' : ''}" aria-pressed="${on}" title="${esc(title)}" ${exists ? '' : 'disabled'}>${esc(regShort(r))}</button>`; }).join('');
     const specLine = [p.seats != null ? p.seats + ' seats' : '', hasBatt(p) ? fmt.ekwh(p.battery_kwh) : 'no charge', p.range_km ? fmt.r(fmt.km(p.range_km)) + ' ' + fmt.ukm() : '', p.speed_kmh ? p.speed_kmh + ' km/h' : ''].filter(Boolean).join(' · ');
-    const reachMeta = [`Reach ${fmt.r(fmt.km(reach))} of ${fmt.r(fmt.km(p.range_km || 0))} ${fmt.ukm()}`, usage ? Math.round(usage) + ' kWh/100 km' : '', climb.applies ? '+' + Math.round(climb.eMaxKwh) + ' kWh climb' : '', S.availOverride != null ? '<b>override</b>' : ''].filter(Boolean).join(' · ');
+    const reachMeta = [`Reach ${fmt.r(fmt.km(reach))} of ${fmt.r(fmt.km(p.range_km || 0))} ${fmt.ukm()}`, usage ? Math.round(usage) + ' kWh/100 km' : '', climb.applies ? '+' + Math.round(climb.eMaxKwh) + ' kWh climb' : '', marginNow().on ? '+' + pct(marginNow().pct) + '&nbsp;% margin' : '', CNSSettings.coldFraction(p) ? 'cold&nbsp;' + pct(CNSSettings.coldFraction(p)) + '&nbsp;%' : '', S.availOverride != null ? '<b>override</b>' : ''].filter(Boolean).join(' · ');
     return `<div class="sec acsec"><div class="lbl"><span class="cap">Aircraft</span><span class="ac-tools"><button class="fbtn" data-act="acFilters">${summary} <span class="ch">▾</span></button><button class="lnk" data-act="pick">${S.picking ? 'Close' : 'Change'}</button>${pop}</span></div>
       ${pickHtml}
       ${UI.PROTO ? `<div class="acrow">${img ? `<img class="thumb" src="${esc(img)}" alt="">` : glyph('✈', 64, 42)}<div class="acrow-t"><div class="name">${esc(p.oem || '')} ${esc(UI.planeShort(p.name).replace(new RegExp('^' + (p.oem || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s+', 'i'), ''))}</div><div class="meta num">${specLine}</div><div class="meta"><i class="dot s-${stCls}"></i>${esc(cap1(st) || 'Status unknown')}${cert}${p.max_charge_kw ? ' · accepts ' + p.max_charge_kw + ' kW' : ''}</div></div><span class="seg ac-rg">${rgHtml}</span></div>
@@ -136,7 +137,8 @@
       <div class="fld dr${badSlot('origin')}" draggable="true" data-slot="origin">${grip('origin')}<input placeholder="Departure airport" class="${acUnset('origin') ? 'ac-unset' : ''}" value="${esc(acValue('origin'))}" data-ac="origin"><span class="icao">${esc(S.origin ? S.origin.ident : '')}</span><div class="ac" id="ac-origin"></div></div>
       ${S.trip === 'waypoints' ? (UI.waypoints ? UI.waypoints.formHtml() : '') : `${stopsHtml}
       ${S.trip === 'training' ? '' : `<div class="fld dr${badSlot('dest')}" draggable="true" data-slot="dest">${grip('dest')}<input placeholder="Destination airport" class="${acUnset('dest') ? 'ac-unset' : ''}" value="${esc(acValue('dest'))}" data-ac="dest"><span class="icao">${esc(S.dest ? S.dest.ident : '')}</span><div class="ac" id="ac-dest"></div></div>`}
-      ${c.length >= 2 ? routeBlock(c, d, fits) : ''}`}</div>
+      ${c.length >= 2 ? routeBlock(c, d, fits) : ''}`}
+      ${UI.weather.formHtml()}${UI.live.routeHtml(c)}</div>
     <div class="sec"><div class="cap" style="margin-bottom:8px">Trip type</div><div class="seg sm" data-seg="trip">${Object.keys(tripLabel).map(k => `<button data-v="${k}" class="${S.trip === k ? 'on' : ''}">${tripLabel[k]}</button>`).join('')}</div><div class="hint">${tripHint[S.trip]}</div></div>
     <div class="sec"><div class="cap" style="margin-bottom:8px">Frequency</div><div class="freq"><input type="number" min="1" max="2000" value="${S.freq}" data-act="freq" class="num"><span class="t">${fmt.pl(S.freq, 'flight')} /</span><div class="seg sm" data-seg="per"><button data-v="day" class="${S.per === 'day' ? 'on' : ''}">day</button><button data-v="week" class="${S.per === 'week' ? 'on' : ''}">week</button></div></div>${fleetChoice()}</div>
     <div class="sec"><div class="lbl"><span class="cap">Charger</span><span style="display:flex;gap:10px"><button class="lnk" data-act="ccOpen">Custom</button><button class="lnk" data-act="allChargers">${S.allChargers ? 'Fewer' : 'All chargers'}</button></span></div>
@@ -160,12 +162,13 @@
     const remedyBtn = remedy === 'types' ? `<button class="lnk" data-act="remedyTypes">Enable all airfield sizes</button>` : remedy === 'network' ? `<button class="lnk" data-act="remedyNet">Show charger sites</button>` : remedy === 'both' ? `<button class="lnk" data-act="remedyBoth">Enable all sizes + network</button>` : '';
     // No remedy would fix it → the classic's hard-fail copy (index.html:3211, 3290), which names the
     // real levers; the router's own message only makes sense next to a button that acts on it.
-    const errText = P.error ? (remedy ? esc(P.error) : HARD_FAIL) : '';
+    const shorter = [CNSSettings.winter().capacityLoss ? 'Winter' : '', marginNow().on ? 'the practice margin' : '', CNSSettings.forecast() ? 'Weather' : ''].filter(Boolean);   // on by choice, and each can shorten the reach
+    const errText = P.error ? (remedy ? esc(P.error) : HARD_FAIL + (shorter.length ? ` Or switch off ${shorter.join(' or ')}.` : '')) : '';
     return `<div class="route"><div class="rh ${fits ? '' : 'bad'}"><span><b>${title}</b> · ${legs} leg${legs === 1 ? '' : 's'} · <span class="num">${fmt.dist(d)}</span></span><span>${P.error ? '' : fits ? 'fits the usable reach' : 'longest leg exceeds reach'}</span></div>
       ${rows}${P.error ? `<div class="err" style="margin-top:6px">${errText} ${remedyBtn} <button class="lnk" data-act="retry">Retry</button></div>` : ''}
       <div class="row" style="margin-top:8px;gap:8px"><span class="hint" style="margin:0">Prefer</span><select class="sel" data-act="bias">${BIAS.map(([k, l]) => `<option value="${k}" ${S.bias === k ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="sp" style="flex:1"></span>${S.blacklist.size ? `<button class="lnk" data-act="resuggest">Re-suggest</button>` : ''}</div></div>`;
   }
-  function onFormChange(fit) { if (UI.PROTO && S.profile) S.prevLive = { result: S.result, profile: S.profile };
+  function onFormChange(fit) { _form++; if (UI.PROTO && S.profile) S.prevLive = { result: S.result, profile: S.profile };
     S.acText = {}; S.result = null; S.profile = null; S.err = ''; S.errSlots = []; S.rail = 'form'; if (UI.planner) UI.planner.replan(); if (UI.PROTO) scheduleLive(); UI.render(); UI.map.drawRoute(fit); UI.map.drawNet(); UI.map.drawAlternates(); if (window.CNSRangeGraph && CNSRangeGraph.refresh) CNSRangeGraph.refresh(); }
 
   // ---- simulate: the classic payload + the engine profile ---------------------
@@ -199,7 +202,8 @@
     return `<div class="fleetm">${opt('separate', 'One aircraft per flight')}${opt('shared', 'One aircraft, flights in rotation')}</div>`;
   }
   async function simulate(opts) {
-    const live = !!(opts && opts.live), seq = ++_seq;   // live = the prototype's quiet re-run after a form change
+    const live = !!(opts && opts.live), seq = ++_seq, form = _form;   // live = the prototype's quiet re-run after a form change
+    const stale = () => live && (seq !== _seq || (form !== _form && !!CNSSettings.forecast()));   // a forecast comes in at any moment: its re-run must not land on the route picked meanwhile
     if (S.trip === 'waypoints') { if (UI.waypoints) UI.waypoints.simulate(); return; }   // the engine alone: the server model has no turning points
     // The classic's own ladder (index.html:5297-5305). Text typed over a chosen airport has already
     // dropped it (bindAc), so this is the refusal an unpicked field lands on.
@@ -225,7 +229,7 @@
     else if (stops.length) payload.stops = stops;
     S.err = ''; if (!live) { S.busy = true; UI.render(); }
     try { const r = await fetch('/api/simulate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }); const j = await r.json();
-      if (live && seq !== _seq) return;   // the form changed again meanwhile: that run owns the result
+      if (stale()) return;   // the form changed again meanwhile: that run owns the result
       if (!r.ok || j.error) { S.err = j.error || ('Simulate failed (' + r.status + ')'); S.result = null; S.profile = null; S.rail = 'form'; }
       else { j._origin = toC(S.origin);
         // Circular: the payload destination is the LAST RING NODE (which may be a closing-leg auto
@@ -236,20 +240,27 @@
         if (S.trip === 'circular') j._namedDestIdent = S.dest.ident;
         j._chargerId = S.chargerId; j._freqN = Math.max(1, Math.min(2000, S.freq)); j._freqUnit = S.per; if (!j.charger) j.charger = { id: ch.id, name: ch.name, power_kw: ch.power_kw };
         S.result = j; S.profile = engineProfile(j); S.rail = 'result'; if (!live) S.open = { route: true, charging: false, calc: false }; }
-    } catch (e) { if (live && seq !== _seq) return; S.err = 'Simulate failed: ' + e.message; S.result = null; S.profile = null; S.rail = 'form'; }
+    } catch (e) { if (stale()) return; S.err = 'Simulate failed: ' + e.message; S.result = null; S.profile = null; S.rail = 'form'; }
     if (live) { S.pending = false; S.prevLive = null; }
     // Simulate never re-frames a map that already shows the whole route; it frames only a route that
     // would otherwise sit under the rail, the timeline or off screen.
-    S.busy = false; UI.render(); UI.map.drawRoute(false); if (S.result) UI.map.ensureRouteVisible();
+    S.busy = false; UI.render(); UI.map.drawRoute(false); if (S.result && S.mode !== 'network') UI.map.ensureRouteVisible();
     if (S.result && !live && window.CNSRangeGraph && CNSRangeGraph.clear) CNSRangeGraph.clear();   // the result, not the reach, is what the map shows now
   }
-  function resimulate() { if (S.result) { S.profile = engineProfile(S.result); UI.map.drawRoute(false); } }
+  /** The settings changed under an open result. Same route: a fresh engine profile. The planner now flies it another
+      way (a stop more or less, or no route at all): simulate again, so title, map and table stay one route. */
+  function resimulate() {
+    const r = S.result, P = S.planned; if (!r) return;
+    const ids = a => a.filter(Boolean).map(x => x.ident).join(), ring = S.trip === 'circular';
+    const same = r._custom || S.trip === 'training' || (!P.error && ids(ring ? [...P.stops, S.dest, ...P.closing] : P.stops) === ids(ring ? [...(r.stops || []), r._dest] : r.stops || []));
+    if (same) { S.profile = engineProfile(r); UI.map.drawRoute(false); } else simulate({ live: true });
+  }
 
   // ---- result -----------------------------------------------------------------
   function derive(prof) {
     const pr = prof || S.profile; if (!pr) return null; const T = pr.totals || {};
     const charged = (pr.charges || []).reduce((s, c) => s + (c.energyKwh || 0), 0);
-    return { legs: pr.legs || [], charges: pr.charges || [], used: T.energyUsedKwh || 0, charged, chargeMin: T.chargeMin || 0, flyMin: T.flightMin || 0, travelMin: T.travelMin || ((T.flightMin || 0) + (T.enRouteMin || 0)), dist: T.distKm || 0, terminal: pr.terminal || {}, training: !!pr.training };
+    return { legs: pr.legs || [], charges: pr.charges || [], used: T.energyUsedKwh || 0, charged, chargeMin: T.chargeMin || 0, flyMin: T.flightMin || 0, travelMin: T.travelMin || ((T.flightMin || 0) + (T.enRouteMin || 0)), dist: T.distKm || 0, terminal: pr.terminal || {}, training: !!pr.training, prof: pr };
   }
   const legsForMap = () => { const d = derive(); return d ? d.legs : null; };
   /** The result's building blocks: the result rail and the prototype's live rail (?proto) share them. */
@@ -262,51 +273,59 @@
     // engine's cruise rate + the climb term = the flight's energy (flight-model.js legEnergyKwh); the
     // charge at the effective power, full power up to the taper knee.
     const distSum = d.legs.reduce((s, l) => s + (l.distKm || 0), 0), per100 = climb.applies ? climb.cruisePerKm * 100 : (batt && p.range_km ? p.battery_kwh / p.range_km * 100 : 0);
-    const climbSum = Math.max(0, d.used - per100 / 100 * distSum), taper = (window.CNSSettings && CNSSettings.loadAll) ? CNSSettings.loadAll().chargeTaper : null;
+    // With wind the legs burn on their AIR distance, and the practice margin comes on top: each is its own term, so the
+    // printed line adds up. All in the model's own kWh: used = distance + climb + wind, then the margin.
+    const M = marginNow(), W = CNSSettings.winter(), marginSum = d.legs.reduce((s, l) => s + (l.marginKwh || 0), 0), model = d.used - marginSum;
+    const windSum = d.training ? 0 : d.legs.reduce((s, l) => s + CNSFlight.modelLegKwh(p, l.airKm) - CNSFlight.modelLegKwh(p, l.distKm), 0);
+    const climbSum = Math.max(0, model - per100 / 100 * distSum - windSum), taper = (window.CNSSettings && CNSSettings.loadAll) ? CNSSettings.loadAll().chargeTaper : null;
     const knee = taper && taper.enabled ? Math.round((taper.threshold || 0.75) * 100) : 0, top = Math.round(Math.max(0, ...d.charges.map(x => (x.departSocFrac || 0) * 100)));
-    const calc = { energy: batt ? `${fmt.int(distSum)} km × ${per100.toFixed(1)} kWh/100 km${climbSum >= 0.5 ? ` + ${Math.round(climbSum)} kWh climb` : ''}${d.legs.length > 1 ? ` (${d.legs.length} legs)` : ''} = <b>${fmt.ekwh(d.used)}</b>` : 'none drawn from the network',
-      charge: d.charges.length ? `${fmt.ekwh(d.charged)}${d.charges.length > 1 ? ` in ${d.charges.length} charges` : ''} at ${fmt.int(d.charges[0].powerKw || 0)} kW${knee && top > knee ? `, full power to ${knee} %, tapering to ${top} %` : ''} = <b>${fmt.min(d.chargeMin)}</b>` : 'no charge' };
-    const soc = batt ? UI.soc.series(d.legs, d.charges, p.battery_kwh, climb, { training: d.training }) : null;
+    const calc = { energy: batt ? `${fmt.int(distSum)} km × ${per100.toFixed(1)} kWh/100 km${climbSum >= 0.5 ? ` + ${Math.round(climbSum)} kWh climb` : ''}${Math.abs(windSum) >= 0.5 ? ` ${windSum > 0 ? '+' : '−'} ${Math.round(Math.abs(windSum))} kWh wind` : ''}${d.legs.length > 1 ? ` (${d.legs.length} legs)` : ''} = ${marginSum ? fmt.ekwh(model).replace(' ', '&nbsp;') : `<b>${fmt.ekwh(d.used)}</b>`}` : 'none drawn from the network',
+      margin: !M.on || d.training ? '' : `${batt && M.pct ? `<div><span class="mu">Practice margin</span> ${fmt.ekwh(model)} + ${pct(M.pct)} % (${(fmt.r(d.used) - fmt.r(model)).toLocaleString('en')} kWh) = <b>${fmt.ekwh(d.used)}</b></div>` : ''}
+      ${M.legMin ? `<div><span class="mu">Flying</span> ${fmt.min(d.flyMin - d.legs.length * M.legMin)} + ${d.legs.length > 1 ? d.legs.length + ' legs × ' : ''}${fmt.r(M.legMin)} min practice margin = <b>${fmt.min(d.flyMin)}</b></div>` : ''}`,
+      charge: d.charges.length ? `${fmt.ekwh(d.charged)}${d.charges.length > 1 ? ` in ${d.charges.length} charges` : ''} at ${fmt.int(d.charges[0].powerKw || 0)} kW${W.chargeSlower && d.charged ? ` (${fmt.int((d.charges[0].powerKw || 0) * (1 + W.chargeSlower))} kW in mild weather)` : ''}${knee && top > knee ? `, full power to ${knee} %, tapering to ${top} %` : ''} = <b>${fmt.min(d.chargeMin)}</b>` : 'no charge' };
+    const soc = batt ? UI.soc.series(d.legs, d.charges, p.battery_kwh, M.on ? Object.assign({}, climb, { cruisePerKm: climb.cruisePerKm * M.factor }) : climb, { training: d.training }) : null;
     const RES = Math.round((1 - ((window.CNSSettings && CNSSettings.usableFraction) ? CNSSettings.usableFraction(p) : 0.7)) * 100);
+    const COLD = pct(CNSSettings.coldFraction(p)), resText = COLD ? `reserve ${RES - COLD} %, cold ${COLD} %` : `reserve ${RES} %`;   // the line is what the aircraft may not use: the reserve, plus what the cold takes
+    const under = v => v < RES - 0.05;   // landing exactly on the line (what an en-route charge is sized for) is not below it
     const railW = Math.max(240, (($('#railBody') || {}).clientWidth || 320) - 28);
     const CW = Math.max(railW, d.legs.length * 120);   // px = viewBox units, so labels never stretch
     const X = v => 6 + v * (CW - 12) / 100, Y = v => 8 + (100 - Math.max(0, v)) * 0.62;
     // No battery = nothing to chart: a non-charging hybrid draws nothing from the network, so the
     // classic prints the fact instead of a 0 %-to-0 % curve (index.html:5153, 5190).
-    const socSvg = !batt ? `<div class="sec"><div class="hint" style="margin:0">Non-charging aircraft: no battery in the catalog, so this flight draws nothing from the charging network; the grid supplies 0 kWh.</div></div>` : `<div class="soc"><div class="lbl"><span class="cap">Battery</span><span class="r">lowest <b class="${soc.low < RES ? 'low' : ''}">${Math.round(soc.low)} %</b>${(soc.pts.find(q => q.soc === soc.low) || {}).id ? ' at ' + esc(soc.pts.find(q => q.soc === soc.low).id) : ''} · reserve ${RES} %</span></div>
+    const socSvg = !batt ? `<div class="sec"><div class="hint" style="margin:0">Non-charging aircraft: no battery in the catalog, so this flight draws nothing from the charging network; the grid supplies 0 kWh.</div></div>` : `<div class="soc"><div class="lbl"><span class="cap">Battery</span><span class="r">lowest <b class="${under(soc.low) ? 'low' : ''}">${Math.round(soc.low)} %</b>${(soc.pts.find(q => q.soc === soc.low) || {}).id ? ' at ' + esc(soc.pts.find(q => q.soc === soc.low).id) : ''} · ${resText}</span></div>
       <div class="scroll"><svg viewBox="0 0 ${CW} 84" preserveAspectRatio="none" style="width:${CW}px">${soc.zones.map(z => `<rect x="${X(z.x0).toFixed(1)}" y="4" width="${(X(z.x1) - X(z.x0)).toFixed(1)}" height="74" fill="${z.t === 'climb' ? 'rgba(196,66,31,.07)' : 'rgba(50,50,110,.05)'}"/>`).join('')}
       <line x1="6" y1="${Y(RES).toFixed(1)}" x2="${CW - 6}" y2="${Y(RES).toFixed(1)}" stroke="#cfcfda" stroke-dasharray="3 4"/><line x1="6" y1="${Y(0).toFixed(1)}" x2="${CW - 6}" y2="${Y(0).toFixed(1)}" stroke="#e2e2ea"/>
       ${soc.segs.map(s => `<path d="M${X(s.x0).toFixed(1)} ${Y(s.y0).toFixed(1)} L${X(s.x1).toFixed(1)} ${Y(s.y1).toFixed(1)}" stroke="${s.t === 'fly' ? '#32326E' : '#c4421f'}" stroke-width="${s.t === 'fly' ? 2 : 2.5}" fill="none" stroke-linecap="round"/>`).join('')}
       ${(() => { let lastX = -1e9; const ptX = soc.pts.map(q => X(q.x));   // turning points: the map's diamond, its name only where it has room
         return (soc.wps || []).map(w => { const x = X(w.x), y = Y(w.soc), room = x - lastX >= 26 && ptX.every(px => Math.abs(px - x) >= 22); if (room) lastX = x;
           return `<rect x="${(x - 3.5).toFixed(1)}" y="${(y - 3.5).toFixed(1)}" width="7" height="7" transform="rotate(45 ${x.toFixed(1)} ${y.toFixed(1)})" fill="#fff" stroke="#32326E" stroke-width="1.5"><title>${w.id} · ${Math.round(w.soc)} %</title></rect>${room ? `<text x="${x.toFixed(1)}" y="${(y - 8).toFixed(1)}" font-size="9.5" font-weight="600" fill="#63668a" text-anchor="middle">${w.id}</text>` : ''}`; }).join(''); })()}
-      ${soc.pts.map((q, i) => `<circle cx="${X(q.x).toFixed(1)}" cy="${Y(q.soc).toFixed(1)}" r="3" fill="${q.soc < RES ? '#b3261e' : '#32326E'}"/><text x="${X(q.x).toFixed(1)}" y="${(Y(q.soc) + (i === 0 ? -8 : 14)).toFixed(1)}" font-size="10.5" font-weight="600" fill="${q.soc < RES ? '#b3261e' : '#32326E'}" text-anchor="${i === 0 ? 'start' : i === soc.pts.length - 1 ? 'end' : 'middle'}">${Math.round(q.soc)} %${q.id ? ' · ' + esc(q.id) : ''}</text>`).join('')}
-      <text x="6" y="${(Y(RES) + 11).toFixed(1)}" font-size="9.5" fill="#63668a">reserve ${RES} %</text></svg></div></div>`;
+      ${soc.pts.map((q, i) => `<circle cx="${X(q.x).toFixed(1)}" cy="${Y(q.soc).toFixed(1)}" r="3" fill="${under(q.soc) ? '#b3261e' : '#32326E'}"/><text x="${X(q.x).toFixed(1)}" y="${(Y(q.soc) + (i === 0 ? -8 : 14)).toFixed(1)}" font-size="10.5" font-weight="600" fill="${under(q.soc) ? '#b3261e' : '#32326E'}" text-anchor="${i === 0 ? 'start' : i === soc.pts.length - 1 ? 'end' : 'middle'}">${Math.round(q.soc)} %${q.id ? ' · ' + esc(q.id) : ''}</text>`).join('')}
+      <text x="6" y="${(Y(RES) + 11).toFixed(1)}" font-size="9.5" fill="#63668a">${resText}</text></svg></div></div>`;
     const durV = m => m >= 60 ? fmt.h(m) + '<small>h</small>' : fmt.r(m) + '<small>min</small>';   // min below 60, h:mm from 60
-    const tE = `<div><div class="cap">Energy</div><div class="v num">${fmt.int(d.used)}<small>kWh</small></div><div class="s">${d.legs.length > 1 ? d.legs.length + ' legs' : 'per flight'}</div></div>`;
-    const tT = `<div><div class="cap">Travel</div><div class="v num">${durV(d.travelMin)}</div><div class="s">${d.travelMin > d.flyMin + 0.5 ? 'incl. charging' : 'block time'}</div></div>`;
+    const tE = `<div><div class="cap">Energy</div><div class="v num">${fmt.int(d.used)}<small>kWh</small></div><div class="s">${d.legs.length > 1 ? d.legs.length + ' legs' : 'per flight'}</div>${batt ? UI.practice.energyLine(d.prof, d.used) : ''}</div>`;
+    const tT = `<div><div class="cap">Travel</div><div class="v num">${durV(d.travelMin)}</div><div class="s">${d.travelMin > d.flyMin + 0.5 ? 'incl. charging' : 'block time'}</div>${UI.practice.travelLine(d.prof, d.travelMin)}</div>`;
     const tC = `<div><div class="cap">Charge</div><div class="v num">${durV(d.chargeMin)}</div><div class="s">${d.charges.length > 2 ? 'at ' + d.charges.length + ' airports' : d.charges.length === 2 ? 'at ' + d.charges.map(x => esc(x.ident || '')).join(' + ') : 'at ' + esc(d.terminal.ident || 'destination')}</div></div>`;
     const tR = `<div><div class="cap">Revenue</div><div class="v num">€${Math.round(costDay).toLocaleString('en')}<small>/ day</small></div><div class="s num">at €${rate.toFixed(2)} / kWh</div></div>`;
     return { p, ch, c,
       head: `<div class="rh2"><div><div class="ttl">${c.map(a => esc(a.ident)).join(' <span class="ar">→</span> ')}</div><div class="m">${S.editId ? '<b>Network route</b> · ' : ''}${esc(p.name)} · ${tripLabel[S.trip]} · ${S.freq} / ${S.per} · ${esc(ch.name)}</div></div></div>`,
       stats: `<div class="stats">${tE}
       ${tT}
-      ${tC}</div>`,
-      live: `<div class="stats s4">${tE}${tT}${tC}${tR}</div>`,
+      ${tC}</div>${UI.practice.planNote(d.prof)}`,
+      live: `<div class="stats s4">${tE}${tT}${tC}${tR}</div>${UI.practice.planNote(d.prof)}`,
       cost: `<div class="cost"><div><div class="cap">Revenue</div><div class="v num">€${fmt.eur(costDay)}<small>/ day</small></div></div><div class="m num">at €${rate.toFixed(2)} / kWh${fpd === 1 ? '' : ` · ${S.freq} / ${S.per}`}</div></div>`,
       split: `<div class="split"><div class="b"><i class="f" style="flex:${(d.flyMin / 60).toFixed(3)}"></i><i class="c" style="flex:${(d.chargeMin / 60).toFixed(3)}"></i></div><div class="lg"><span><i></i>Fly ${fmt.min(d.flyMin)}</span><span><i class="c"></i>Charge ${fmt.min(d.chargeMin)}</span><span style="margin-left:auto" class="num">${fmt.dist(d.dist)}</span></div></div>`,
       soc: socSvg,
       details: `<div class="acc ${S.open.route ? 'open' : ''}" data-acc="route"><button><span>Route <span class="sub">${d.legs.length} leg${d.legs.length > 1 ? 's' : ''} · ${c.length - 2 > 0 ? (c.length - 2) + ' stop' + (c.length - 2 > 1 ? 's' : '') : 'no stops'}</span></span><svg class="ic"><use href="#i-chev"/></svg></button>
       <div class="pane"><table class="tbl"><tr><th>Leg</th><th class="r u">${fmt.ukm()}</th><th class="r">Time</th><th class="r u">kWh</th></tr>
       ${d.legs.map((l, i) => `<tr><td><span class="mu num">${String(i + 1).padStart(2, '0')}</span> ${esc(UI.shortName(l.fromName))} → ${esc(UI.shortName(l.toName))}${l.overRange ? ' <span class="mu" style="color:var(--danger)">over range</span>' : ''}</td><td class="r num">${fmt.r(fmt.km(l.distKm))}</td><td class="r num">${fmt.min(l.flightMin)}${Math.round(l.headKt || 0) ? `<small class="mu" style="display:block" title="${l.headKt > 0 ? 'Headwind' : 'Tailwind'}, ground speed ${Math.round(l.gsKmh)} km/h">${l.headKt > 0 ? 'HW' : 'TW'} ${Math.abs(Math.round(l.headKt))} kt</small>` : ''}</td><td class="r num">${fmt.r(l.energyKwh)}</td></tr>`).join('')}</table>
-      ${(() => { const w = (window.CNSSettings && CNSSettings.loadAll().wind) || {}; return w.enabled && w.kt > 0 ? `<div class="hint num">Wind ${String(w.fromDeg).padStart(3, '0')}°T / ${w.kt} kt for the whole plan; each aircraft holds its cruise airspeed.</div>` : ''; })()}
-      ${climb.applies && !d.training ? `<div class="hint num">Includes up to ${Math.round(climb.eMaxKwh)} kWh net climb per leg.</div>` : ''}</div></div>
+      ${(() => { const w = (window.CNSSettings && CNSSettings.loadAll().wind) || {}; if (w.mode === 'live') return CNSSettings.forecast() ? `<div class="hint num">${UI.weather.legHint(p)}</div>` : ''; return w.enabled && w.kt > 0 ? `<div class="hint num">Wind ${String(+w.fromDeg || 0).padStart(3, '0')}°T / ${+w.kt} kt for the whole plan; each aircraft holds its cruise airspeed.</div>` : ''; })()}
+      ${climb.applies && !d.training ? `<div class="hint num">Includes up to ${Math.round(climb.eMaxKwh)} kWh net climb per leg.</div>` : ''}${M.on && !d.training ? `<div class="hint num">Includes the practice margin: ${pct(M.pct)} % more energy and ${fmt.r(M.legMin)} min more per leg.</div>` : ''}</div></div>
     <div class="acc alt ${S.open.charging ? 'open' : ''}" data-acc="charging"><button><span>Charging <span class="sub">${esc(ch.name)} · ${fmt.ekwh(d.charged)}</span></span><svg class="ic"><use href="#i-chev"/></svg></button>
       <div class="pane"><table class="tbl"><tr><th>Where</th><th class="r">Arrive</th><th class="r">To</th><th class="r u">kWh</th><th class="r">Time</th></tr>
-      ${d.charges.map(x => `<tr><td>${esc(x.ident || '')} ${esc(UI.shortName(x.name))} <span class="mu">${x.isTerminal ? 'terminal' : 'en route'}</span></td><td class="r num">${Math.round((x.arrivalSocFrac || 0) * 100)} %</td><td class="r num">${Math.round((x.targetSocFrac || 0) * 100)} %</td><td class="r num">${fmt.r(x.energyKwh)}</td><td class="r num">${fmt.min(x.chargeMin)}</td></tr>`).join('')}</table></div></div>
+      ${d.charges.map(x => `<tr><td>${esc(x.ident || '')} ${esc(UI.shortName(x.name))} <span class="mu">${x.isTerminal ? 'terminal' : 'en route'}</span></td><td class="r num">${Math.round((x.arrivalSocFrac || 0) * 100)} %</td><td class="r num">${Math.round((x.targetSocFrac || 0) * 100)} %</td><td class="r num">${fmt.r(x.energyKwh)}</td><td class="r num">${fmt.min(x.chargeMin)}</td></tr>`).join('')}</table>${W.chargeSlower ? `<div class="hint num">Winter: charging takes ${pct(W.chargeSlower)} % longer than in mild weather.</div>` : ''}</div></div>
     <div class="acc ${S.open.calc ? 'open' : ''}" data-acc="calc"><button><span>Calculation</span><svg class="ic"><use href="#i-chev"/></svg></button>
-      <div class="pane calc num"><div><span class="mu">Battery</span> ${batt ? `${p.battery_kwh} kWh · usable ${Math.round(((window.CNSSettings && CNSSettings.usableFraction) ? CNSSettings.usableFraction(p) : 0.7) * 100)} %` : 'none · a non-charging aircraft; the grid supplies 0 kWh'}</div>
-      <div><span class="mu">Energy</span> ${calc.energy}</div>
+      <div class="pane calc num"><div><span class="mu">Battery</span> ${batt ? `${p.battery_kwh} kWh · usable ${Math.round(((window.CNSSettings && CNSSettings.usableFraction) ? CNSSettings.usableFraction(p) : 0.7) * 100)} %${COLD ? ` (${resText})` : ''}` : 'none · a non-charging aircraft; the grid supplies 0 kWh'}</div>
+      <div><span class="mu">Energy</span> ${calc.energy}</div>${calc.margin}
       <div><span class="mu">Charge</span> ${calc.charge}</div>
       <div><span class="mu">Revenue</span> ${d.charged.toFixed(2)} kWh charged × ${fpd.toFixed(fpd % 1 ? 2 : 0)} / day × €${rate.toFixed(2)} = <b>€${fmt.eur(costDay)}</b></div></div></div>` };
   }
@@ -317,13 +336,15 @@
     ${R.stats}
     ${R.cost}
     ${R.split}
+    ${UI.weather.resultHtml()}
+    ${UI.live.routeHtml(R.c)}
     ${R.soc}
     ${R.details}`;
     $('#railFoot').innerHTML = `<div class="btns"><button class="btn p" data-act="add">${S.editId ? 'Update route' : 'Add to network'}</button><button class="btn" data-act="edit">Edit</button><button class="btn i" data-act="share" title="Copy a share link"><svg class="ic"><use href="#i-share"/></svg></button></div>`;
   }
 
   // ---- prototype (?proto; design audit P2 + P6): the result heads the form and follows every change ----
-  let _liveT = null, _seq = 0;
+  let _liveT = null, _seq = 0, _form = 0;   // _form: changes of the form
   function scheduleLive() {
     clearTimeout(_liveT); _liveT = null;
     if (missingReason()) { S.pending = false; S.prevLive = null; return; }
@@ -336,7 +357,7 @@
     const s = ST.loadAll();
     const cp = (window.CNSFlight && CNSFlight.climbParams) ? CNSFlight.climbParams(p) : { applies: false }; const sid = ST.sidStarPaddingKm ? ST.sidStarPaddingKm(p) : 0;
     const resL = ST.reserveLabel ? ST.reserveLabel(p) : (s.landingReserve && s.landingReserve.enabled ? Math.round(s.landingReserve.minLandingSoc * 100) + ' %' : '');   // '5 min' for an eVTOL (EASA), '20 %' for CTOL
-    const parts = [resL ? 'reserve ' + resL : 'no landing reserve', cp.applies ? 'climb +' + Math.round(cp.eMaxKwh) + ' kWh' : '',
+    const parts = [resL ? 'reserve ' + resL : 'no landing reserve', ST.coldFraction(p) ? 'cold ' + pct(ST.coldFraction(p)) + ' %' : '', marginNow().on ? 'practice margin ' + pct(marginNow().pct) + ' %' : '', cp.applies ? 'climb +' + Math.round(cp.eMaxKwh) + ' kWh' : '',
       sid ? 'SID/STAR ' + sid + ' km' : '', s.chargeTaper && s.chargeTaper.enabled ? 'taper from ' + Math.round(s.chargeTaper.threshold * 100) + ' % SoC' : 'no taper', '€' + (ST.chargeRate ? ST.chargeRate() : 0.6).toFixed(2) + ' / kWh'].filter(Boolean);
     return `<div class="live-as"><button class="lnk" data-act="model">Model: ${UI.settings.label()}</button> · ${parts.join(' · ')}</div>`;
   }
@@ -350,7 +371,7 @@
     const body = $('#railBody');
     if (pr) {
       const R = resultParts(derive(pr));
-      body.insertAdjacentHTML('afterbegin', `<div class="live${stale ? ' stale' : ''}"><div class="live-hd"><div class="ttl">${R.c.map(a => esc(a.ident)).join(' <span class="ar">→</span> ')}</div><div class="m">${S.editId ? '<b>Network route</b> · ' : ''}${esc(UI.planeShort(R.p.name))} · ${tripLabel[S.trip]} · ${S.freq} / ${S.per}</div></div>${R.live}</div>${R.soc}${assumptions(R.p)}`);
+      body.insertAdjacentHTML('afterbegin', `<div class="live${stale ? ' stale' : ''}"><div class="live-hd"><div class="ttl">${R.c.map(a => esc(a.ident)).join(' <span class="ar">→</span> ')}</div><div class="m">${S.editId ? '<b>Network route</b> · ' : ''}${esc(UI.planeShort(R.p.name))} · ${tripLabel[S.trip]} · ${S.freq} / ${S.per}</div></div>${R.live}</div>${UI.weather.resultHtml()}${R.soc}${assumptions(R.p)}`);
       body.insertAdjacentHTML('beforeend', R.details);
     } else {
       const need = missingReason(); const msg = need ? need + '. Energy, time, charging and revenue appear here as you plan.' : S.err || 'Calculating…';
@@ -378,6 +399,7 @@
       entry.stops = CNSRecompute.mergeManualFlags(entry.stops, ref);
     }
     entry.fleetMode = fleetMode();   // the planner's choice (Frequency)
+    if (entry.legs && CNSSettings.activeFlags().wind) entry.legs = entry.legs.map(l => Object.assign({ air: 1 }, l));   // the server's times are still air (recompute.js _storeLeg)
     if (r._custom) Object.assign(entry, { custom: true, legVias: r._custom.legVias, closed: r._custom.closed, customPoints: r._custom.points });   // a waypoints route: kept as drawn, never re-routed
     if (S.trip === 'circular' && r._namedDestIdent) entry.namedDestIdent = r._namedDestIdent;   // openTrip puts the far point back in Destination
     // A network route opened in the planner (openTrip) is UPDATED in place: same id, so its fixed take-offs and
@@ -403,6 +425,7 @@
       aircraft, charger and frequency, simulated. "Update route" then replaces it in the network (same id). */
   function openTrip(id) {
     const t = (window.CNSDemand ? CNSDemand.loadFolder() : []).find(x => x.id === id); if (!t) return;
+    if (t.visit) { UI.visits.open(t.originIdent); return; }   // expected traffic has no route to plan
     const by = UI.byId(), ap = (i, n, la, lo) => by[i] || { ident: i, name: n, latitude_deg: +la, longitude_deg: +lo, type: '' };
     cancelLive();
     S.trip = t.custom ? 'waypoints' : (t.tripType || 'one-way');
@@ -483,5 +506,6 @@
   document.addEventListener('mousedown', e => { if (S.acFilterOpen && !e.target.closest('.ac-pop,[data-act=acFilters]')) { S.acFilterOpen = false; UI.render(); } });
   document.addEventListener('input', e => { if (e.target.dataset.act === 'freq') { S.freq = Math.max(1, Math.min(2000, +e.target.value || 1)); if (UI.PROTO && S.result) UI.render(); } });
 
-  UI.plan = { openTrip, render, simulate, resimulate, addToNetwork, derive, legsForMap, onFormChange, resetForm, cancelLive };
+  UI.plan = { openTrip, render, simulate, resimulate, addToNetwork, derive, profileOf: engineProfile, legsForMap, onFormChange, resetForm, cancelLive };
+  UI.plan.missingReason = missingReason;   // ui/navexport.js: is there a route to export?
 })();

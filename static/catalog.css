@@ -1,0 +1,248 @@
+/* The public aircraft catalogue (templates/catalog.html). Same tokens as static/desktop.css, which is made for the
+   full-screen app; this is a page that scrolls. The photos carry it: everything else is ink on white and hairlines. */
+:root{
+  --canvas:#f3f3f7; --surface:#fff; --line:#e2e2ea; --line-2:#cfcfda; --control:#8e91a8;
+  --ink:#32326E; --muted:#63668a; --accent:#c4421f; --accent-2:#a8391a; --ph:#e9eaef;
+  --r:3px; --gap:24px; --pad:16px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{font:14px/1.45 Inter,system-ui,-apple-system,sans-serif;color:var(--ink);background:var(--canvas);-webkit-font-smoothing:antialiased;font-feature-settings:"cv11"}      /* no page-wide tabular figures: they set the hyphen of ES-30 as wide as a digit */
+html:has(dialog[open]){overflow:hidden}
+button,select{font:inherit;color:inherit}
+a{color:inherit}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+#fleet:focus{outline:none}
+.wrap{max-width:1328px;margin:0 auto;padding:0 var(--gap)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.skip{position:absolute;left:12px;top:-48px;z-index:9;background:var(--surface);border:1px solid var(--ink);border-radius:var(--r);padding:8px 12px}
+.skip:focus{top:12px}
+.nj,.more{display:none}      /* shown by the page's <noscript> style: without JavaScript every version is written out */
+.alt{color:var(--muted);font-size:12px;font-weight:400}
+.none{color:var(--muted)!important;font-weight:400!important}
+.btn{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 14px;font-size:13px;font-weight:600;white-space:nowrap;text-decoration:none;border:1px solid var(--line-2);border-radius:var(--r);background:var(--surface);cursor:pointer;transition:border-color .12s,background .12s}
+.btn:hover{border-color:var(--ink)}
+.btn.p{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.p:hover{background:var(--accent-2);border-color:var(--accent-2)}
+
+/* ---------- top, intro ---------- */
+.top{background:var(--surface);border-bottom:1px solid var(--line)}
+.top .wrap{display:flex;align-items:center;gap:16px;height:60px}
+.logo{display:block;flex:none}
+.logo img{display:block;height:30px;width:auto}
+.top .t{color:var(--muted);font-weight:500;padding-left:16px;border-left:1px solid var(--line-2);white-space:nowrap}
+.lnk{margin-left:auto;font-weight:500;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--line-2)}
+.lnk:hover{text-decoration-color:var(--ink)}
+.intro{padding-top:40px;padding-bottom:28px}
+h1{font-size:32px;font-weight:600;letter-spacing:-.02em;line-height:1.15}
+.intro p{max-width:640px;margin-top:10px;font-size:16px;line-height:1.5;color:var(--muted)}
+
+/* ---------- filters ---------- */
+.tools{position:sticky;top:0;z-index:5;background:var(--surface);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.tools .wrap{display:flex;align-items:flex-end;gap:12px;padding-top:12px;padding-bottom:12px}
+.f{display:block;min-width:0}
+.f>span{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+.f select{display:block;width:100%;min-width:168px;height:36px;padding:0 30px 0 10px;border:1px solid var(--control);border-radius:var(--r);cursor:pointer;-webkit-appearance:none;appearance:none;background:var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%2363668a' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E") no-repeat right 8px center}
+.f select.on{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink);font-weight:500}
+.seg{display:flex;flex:none;height:32px;border:1px solid var(--control);border-radius:var(--r);background:var(--surface);overflow:hidden}
+.seg button{border:0;background:none;padding:0 14px;font-size:13px;font-weight:500;cursor:pointer}
+.seg button+button{border-left:1px solid var(--line-2)}
+.seg button[aria-pressed=true]{background:var(--ink);color:#fff}
+.seg button:focus-visible{outline-color:var(--accent);outline-offset:-2px}
+.meta{display:flex;align-items:center;gap:16px;padding:16px 0 12px}
+.meta #count{font-weight:600;white-space:nowrap}
+.meta .key{flex:1;color:var(--muted)}
+
+/* ---------- cards ---------- */
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--gap)}
+.ac{position:relative;display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;transition:border-color .12s}
+.ac:hover{border-color:var(--ink)}
+.ac:has(.open:focus-visible){outline:2px solid var(--ink);outline-offset:2px}
+.ac:has(.open:focus-visible) .open{outline:none}
+.ph{position:relative;aspect-ratio:3/2;background:var(--ph);display:grid;place-items:center;overflow:hidden}
+.ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.ph svg{width:56px;height:56px;fill:none;stroke:var(--line-2);stroke-width:1;stroke-linejoin:round}
+.id{padding:14px var(--pad) 0}
+.mk{font-size:13px;color:var(--muted);min-height:19px}
+.id h2{font-size:19px;font-weight:600;letter-spacing:-.01em;line-height:1.25}
+.open{text-decoration:none}
+.open::after{content:"";position:absolute;inset:0}      /* the whole card opens the detail view */
+.st{display:flex;flex-wrap:wrap;align-items:center;gap:2px 7px;white-space:nowrap;margin-top:6px;font-size:13px}
+.st .pw{margin-left:auto;color:var(--muted)}
+.steps{display:flex;gap:2px;flex:none}
+.steps i{width:8px;height:4px;background:var(--line-2)}
+.steps i.on{background:var(--ink)}
+.pro{border:0;display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.pro label{position:relative;z-index:1;cursor:pointer}
+.pro input{position:absolute;opacity:0;inset:0}
+.pro span{display:block;padding:4px 9px;font-size:12.5px;font-weight:500;border:1px solid var(--control);border-radius:var(--r);background:var(--surface)}
+.pro label:hover span{border-color:var(--ink)}
+.pro input:checked+span{background:var(--ink);border-color:var(--ink);color:#fff}
+.pro input:focus-visible+span{outline:2px solid var(--ink);outline-offset:2px}
+.fg{margin-top:auto;padding:14px var(--pad) 0}
+.figs dl{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.9fr) minmax(0,1.15fr);gap:12px 8px}
+.bar{grid-column:1/-1;position:relative;padding-bottom:11px}
+.bar dt,.bar dd{display:inline}
+.bar dt{float:left}
+.bar dd{display:block;text-align:right}
+dt{font-size:12px;color:var(--muted);white-space:nowrap}
+.bar dt{font-size:13px}
+.v,.figs .alt{font-variant-numeric:tabular-nums}
+.v{font-weight:600;font-size:14px}
+.track{position:absolute;left:0;right:0;bottom:0;height:5px;background:var(--line)}
+.track i{position:absolute;left:0;top:0;bottom:0;background:var(--ink)}
+.figs dl>div:not(.bar) .alt{display:block}
+.figs dl>div:not(.bar){border-top:1px solid var(--line);padding-top:10px;margin-top:4px;position:relative}
+.figs dl>div:not(.bar):not(:last-child)::after{content:"";position:absolute;right:-8px;width:8px;top:-1px;border-top:1px solid var(--line)}
+.cue{margin:12px var(--pad) 14px;font-size:13px;font-weight:500;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--line-2)}
+.ac:hover .cue{text-decoration-color:var(--ink)}
+.empty{text-align:center;padding:72px 0;color:var(--muted)}
+.empty .btn{margin-top:14px;color:var(--ink)}
+.lh{display:none}
+
+/* ---------- list: one line per aircraft, so the bars stand under each other ---------- */
+.list .grid{gap:0;grid-template-columns:minmax(0,1fr);border:1px solid var(--line);border-radius:var(--r);background:var(--surface);overflow:hidden}
+.list .ac{border:0;border-radius:0;border-bottom:1px solid var(--line);display:grid;align-items:center;overflow:visible}
+.list .ac:last-child{border-bottom:0}
+.list .ac:hover{background:#fafafc}
+.list .ac:has(.open:focus-visible){outline-offset:-2px}
+.list .cue{display:none}
+.list .id,.list .fg{padding:0;margin:0}
+.list .id h2{font-size:15px}
+.list .mk{font-size:12px;min-height:0}
+.list .st{margin-top:3px;font-size:12.5px;column-gap:12px}
+.list .steps{margin-right:-5px}
+.list .st .pw{margin-left:0}
+.list .pro{margin-top:6px;gap:4px}
+.list .pro span{padding:2px 7px;font-size:12px}
+@media (min-width:1020px){
+  .list .ac,.list .lh{grid-template-columns:120px 250px minmax(0,1fr);column-gap:20px;padding:12px 16px 12px 12px}
+  .list .lh{display:grid;white-space:nowrap;padding-left:13px;padding-top:0;padding-bottom:8px;font-size:12px;color:var(--muted)}
+  .list .figs dl,.list .lh div{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1.1fr) 96px 88px 100px;gap:20px;align-items:center}
+  .list .lh div span:nth-child(n+3),.list .figs dl>div:not(.bar){text-align:left}
+  .list .figs dt{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .list .bar{grid-column:auto}
+  .list .bar dd{text-align:left}
+  .list .figs dl>div:not(.bar){border:0;padding:0;margin:0}
+  .list .figs dl>div:not(.bar)::after{display:none}
+}
+@media (min-width:1020px) and (max-width:1199px){
+  .list .ac,.list .lh{grid-template-columns:96px 206px minmax(0,1fr);column-gap:16px}
+  .list .figs dl,.list .lh div{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) 92px 74px 92px;gap:14px}
+  .list .pw,.list .bar .alt:has(+.note){display:none}      /* no room for a second unit: what the range includes says more */
+}
+
+/* ---------- foot ---------- */
+footer{margin-top:64px;background:var(--surface);border-top:1px solid var(--line)}
+footer .wrap{padding-top:40px;padding-bottom:40px}
+footer h2{font-size:20px;font-weight:600;letter-spacing:-.01em}
+footer section p{max-width:640px;margin-top:8px;color:var(--muted);font-size:15px;line-height:1.5}
+footer .go{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px!important;color:var(--ink)!important}
+.small{max-width:820px;margin-top:32px;padding-top:20px;border-top:1px solid var(--line);font-size:12.5px;color:var(--muted)}
+
+/* ---------- detail view ---------- */
+dialog{margin:auto;width:min(1080px,calc(100vw - 48px));max-height:calc(100dvh - 48px);border:1px solid var(--line-2);border-radius:var(--r);background:var(--surface);color:var(--ink);overflow:hidden}
+dialog[open]{display:flex;flex-direction:column}
+dialog::backdrop{background:rgba(30,30,66,.55)}
+.dh{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:16px 20px 14px;border-bottom:1px solid var(--line);flex:none}
+.dh h2{font-size:24px;font-weight:600;letter-spacing:-.015em;line-height:1.2}
+.x{flex:none;width:36px;height:36px;display:grid;place-items:center;border:1px solid transparent;border-radius:var(--r);background:none;cursor:pointer;margin:-2px -6px 0 0}
+.x:hover{border-color:var(--ink)}
+.x svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
+.db{display:grid;grid-template:"l s" auto "n s" 1fr / minmax(0,2fr) minmax(0,3fr);gap:20px 28px;padding:20px;overflow:auto;overscroll-behavior:contain}
+#dSpec{grid-area:s}
+#dNotes{grid-area:n}
+#dName:focus{outline:none}
+#dId .st{margin-top:14px;font-size:14px}
+#dBars dl{display:block}
+#dBars .bar{margin-top:16px;padding-bottom:20px}
+#dBars .bar dt{font-size:13px}
+#dBars .track{height:7px;bottom:8px}
+#dBars .track b{position:absolute;top:10px;height:5px;width:1px;background:var(--control)}      /* the other aircraft, under the bar */
+#dBars .others{margin-top:4px;font-size:12px;color:var(--muted)}
+.spec{columns:2;column-gap:28px}
+.spec section{break-inside:avoid;padding-bottom:20px}
+.spec h3{font-size:13px;font-weight:600;padding-bottom:7px;border-bottom:1px solid var(--ink)}
+.spec dl>div{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--line)}
+.spec dt{font-size:13px;flex:none}
+.spec dd{font-size:13px;font-weight:500;text-align:right}
+.spec .alt{display:block;font-size:12px}
+.notes{font-size:12.5px;color:var(--muted)}
+.notes p+p{margin-top:4px}
+.notes b{font-weight:500;color:var(--ink)}
+.df{display:flex;align-items:center;gap:8px;padding:12px 20px;border-top:1px solid var(--line);flex:none}
+.df #dPos{margin:0 auto 0 8px;font-size:13px;color:var(--muted)}
+.df .btn:disabled{color:var(--control);border-color:var(--line);cursor:default}
+
+/* without JavaScript the figures sit in the card itself */
+.more{margin:12px var(--pad) 14px;position:relative;z-index:1}
+.more summary{font-size:13px;font-weight:500;cursor:pointer}
+.more .spec{columns:auto;margin-top:12px}
+.nj{font-weight:600;margin:10px 0 6px}
+
+@media (max-width:1019px){
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+  .f{flex:1 1 0}
+  .f select{min-width:0}
+  .db{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px 24px}
+  .spec{columns:auto}
+  .list .ac{grid-template-columns:132px minmax(0,1fr);gap:8px 16px;padding:12px}
+  .list .ph{grid-row:1/3}
+  .list .figs dl>div:not(.bar){display:none}
+  .list[data-sort=battery] .figs dl>div:nth-child(3){display:flex;align-items:baseline;gap:8px;grid-column:1/-1;border:0;padding:0;margin:-8px 0 0}      /* the figure the order follows */
+  .list[data-sort=battery] .figs dl>div:nth-child(3)::after{display:none}
+  .list[data-sort=battery] .figs dl>div:nth-child(3) dt{font-size:13px}
+  .list[data-sort=battery] .figs dl>div:nth-child(3) .alt{display:inline}
+  .list .figs dl{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:16px}
+  .list .bar{grid-column:auto;padding-bottom:9px}
+}
+@media (max-width:719px){
+  :root{--gap:16px}
+  .top .wrap{height:56px;gap:12px}
+  .top .lnk,.top .t{display:none}
+  .top .btn{margin-left:auto}
+  .logo img{height:26px}
+  .intro{padding-top:28px;padding-bottom:22px}
+  h1{font-size:26px}
+  .intro p{font-size:15px}
+  .tools{position:static}
+  .tools .wrap{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .f select{height:40px;font-size:16px}      /* 16px: iOS zooms the page in on a smaller field */
+  .seg{height:40px;order:1;margin-left:auto}
+  .seg button{font-size:14px;padding:0 18px}
+  .meta{flex-wrap:wrap;gap:10px 16px;padding-top:14px}
+  .meta .key{flex:1 0 100%;order:2;font-size:13px}
+  .pro span{padding:7px 11px}
+  .list .pro span{padding:5px 9px}
+  .btn{height:40px}
+  dialog{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border:0;border-radius:0}
+  .dh{padding:12px 16px}
+  .dh h2{font-size:20px}
+  .db{display:block;padding:0 0 20px;flex:1}
+  #dId,#dBars,#dSpec,#dNotes{padding-left:16px;padding-right:16px}
+  #dSpec{margin-top:26px}
+  .df{padding:10px 16px}
+  .df #dPos{display:none}
+  .df .p{margin-left:auto}
+  .x{width:44px;height:44px;margin:-6px -12px -6px 0}
+}
+@media (max-width:619px){
+  .grid{grid-template-columns:minmax(0,1fr)}
+  .list .ac{grid-template-columns:96px minmax(0,1fr);gap:10px 12px}
+  .list .ph{grid-row:auto;align-self:start}
+  .list .fg{grid-column:1/-1}
+  .list .figs dl{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
+  .list .bar .alt:has(+.note){display:none}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+@media print{
+  .tools,.top .btn,.cue,footer .go,.seg,.x,.df{display:none}
+  .ac{break-inside:avoid;padding-bottom:12px}
+  .track,.track i,.track b,.steps i,.pro input:checked+span{-webkit-print-color-adjust:exact;print-color-adjust:exact}      /* backgrounds that say something */
+  /* an open aircraft prints alone and whole: as a fixed window its visible part came back on every page of the list */
+  html:has(dialog[open]){overflow:visible}
+  body:has(dialog[open])>:not(dialog){display:none}
+  dialog[open]{position:static;width:auto;max-width:none;height:auto;max-height:none;margin:0;overflow:visible;border:0}
+  .db{overflow:visible}
+}

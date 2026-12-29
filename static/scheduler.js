@@ -93,7 +93,7 @@ window.CNSScheduler = (function () {
     //   • training → defaults to 'shared' (a school plane flies N sessions),
     //                unless the user picked 'separate'.
     function fleetSeparate(trip) {
-        if (trip.tripType === 'one-way') return true;
+        if (trip.tripType === 'one-way' || trip.visit) return true;   // every visit is its own aircraft
         if (trip.fleetMode === 'separate') return true;
         if (trip.fleetMode === 'shared') return false;
         return trip.tripType === 'retour' || trip.tripType === 'circular';   // unset default
@@ -127,7 +127,7 @@ window.CNSScheduler = (function () {
     function _settingsStamp() {
         // Settings affect every computed phase, so changing them must bust the
         // cache. CNSSettings stores everything under a single key; we hash that.
-        return window.CNSSettings ? (localStorage.getItem(CNSSettings.KEY) || '') : '';
+        return window.CNSSettings ? CNSSettings.stamp() : '';   // the stored settings + any CNSSettings.whatIf patch
     }
     function getContext(ident) {
         const s = (localStorage.getItem(FOLDER_KEY) || '') + '¦' + (localStorage.getItem(CFG_KEY) || '') + '¦' + _settingsStamp();
@@ -177,6 +177,7 @@ window.CNSScheduler = (function () {
 
     // ---------- model factors (cascade if CNSSettings is loaded) ----------
     const _rs = () => (window.CNSSettings || null);
+    const _held = (fn) => _rs() && CNSSettings.hold ? CNSSettings.hold(fn) : fn();   // the settings read once for a whole run
     const _route   = (plane) => _rs() ? CNSSettings.routingFactor(plane) : 1.0;   // identity for VFR planes
     // Catalog plane for a trip (regime / max_charge_kw gates) — trips persist only planeId.
     const _planeOf = (trip) => (window.PLANES_BY_ID || {})[trip && trip.planeId] || trip || {};
@@ -199,6 +200,13 @@ window.CNSScheduler = (function () {
     // acceptance toggle is off. The C-rate is the global CNSSettings one.
     const _effPower = (power, batt, maxKw) =>
         (_rs() && CNSSettings.effectiveChargePower) ? CNSSettings.effectiveChargePower(power, batt, maxKw) : (power || 0);
+    // One charger's share in a multi-charger sum: the pack's cap only; _effPower on the sum then adds the winter day, once.
+    const _capPower = (power, batt) => (_rs() && CNSSettings.acceptanceKw) ? CNSSettings.acceptanceKw(power, batt) : (power || 0);
+    // Practice margin: minutes on top of every stored leg time (stored times never hold it, see recompute.js _storeLeg).
+    const _marginMin = () => (_rs() && CNSSettings.practiceMargin) ? CNSSettings.practiceMargin().legMin : 0;
+    // Wind: each leg's air km per ground km goes over the stored still-air time. A recomputed leg was stored with the wind
+    // of that moment in it (`was`, recompute.js _storeLeg): only the difference is left. 1 without wind or profile.
+    const _air = (prof, i, was) => (prof && CNSFlight.airRatio) ? CNSFlight.airRatio(prof.legs[i]) / (was > 0 ? was : 1) : 1;
     const _maxKwOf = (trip) => _planeOf(trip).max_charge_kw;   // published OEM acceptance cap (may be null)
     // Nameplate power of the charger a flight manually pinned (forcedChargerId),
     // or 0 when it isn't pinned / the pinned charger isn't in the catalog. The
@@ -232,21 +240,22 @@ window.CNSScheduler = (function () {
     }
 
     function tripPhases(trip, viewIdent, ctx, rotOpts) {
+        if (trip.visit) return _visitPhases(trip, viewIdent, ctx);
         if (trip.multiLeg) return _multiLegPhases(trip, viewIdent, ctx, rotOpts);
         ctx = ctx || _desContext(trip);
         const legs = trip.tripType === 'retour' ? 2 : 1;
         const route = _route(_planeOf(trip));
-        const legMin = num(trip, 'flightTimeH') * 60 / legs * route;
+        const prof = _tripProfile(trip, rotOpts);
+        const legMin = (i) => num(trip, 'flightTimeH') * 60 / legs * route * _air(prof, i) + (trip.tripType === 'training' ? 0 : _marginMin());
         const batt = batteryOf(trip);
 
         const ph = []; let off = 0;
-        ph.push({ kind: 'fly', leg: 'out', start: off, dur: legMin, label: 'Fly to ' + trip.destName }); off += legMin;
+        ph.push({ kind: 'fly', leg: 'out', start: off, dur: legMin(0), label: 'Fly to ' + trip.destName }); off += legMin(0);
 
         // Charge energy at each end comes from the engine via energyAt(ident) — which also
         // resolves TRAINING (its charge role is 'training', not 'dest'). An unresolvable trip
         // (no profile) contributes 0; app-saved trips always carry coords + spec, so that's
         // reachable only by pathological pre-migration localStorage the coord-rebuild missed.
-        const prof = _tripProfile(trip, rotOpts);
         const destEnergy = prof ? prof.energyAt(trip.destIdent) : 0;
         const destArr = prof ? ((prof.charges.find(c => c.ident === trip.destIdent) || {}).arrivalSocFrac ?? null) : null;
         const destPower = _effPower(ctx.chargerAt(trip.destIdent), batt, _maxKwOf(trip));
@@ -255,7 +264,7 @@ window.CNSScheduler = (function () {
         if (destMin > 0) { ph.push({ kind: 'charge', at: 'dest', ident: trip.destIdent, name: trip.destName, atX: viewIdent === trip.destIdent, start: off, dur: destMin, power: destPower, energy: destEnergy, arrivalFrac: destArr, forcedPower, label: 'Charge @ ' + trip.destName }); off += destMin; }
 
         if (trip.tripType === 'retour') {
-            ph.push({ kind: 'fly', leg: 'back', start: off, dur: legMin, label: 'Fly back to ' + trip.originName }); off += legMin;
+            ph.push({ kind: 'fly', leg: 'back', start: off, dur: legMin(1), label: 'Fly back to ' + trip.originName }); off += legMin(1);
             const homeEnergy = prof ? prof.energyAt(trip.originIdent) : 0;
             const homeArr = prof ? ((prof.charges.find(c => c.ident === trip.originIdent && c.role === 'home') || {}).arrivalSocFrac ?? null) : null;
             const homePower = _effPower(ctx.chargerAt(trip.originIdent), batt, _maxKwOf(trip));
@@ -263,6 +272,19 @@ window.CNSScheduler = (function () {
             if (homeMin > 0) { ph.push({ kind: 'charge', at: 'home', ident: trip.originIdent, name: trip.originName, atX: viewIdent === trip.originIdent, start: off, dur: homeMin, power: homePower, energy: homeEnergy, arrivalFrac: homeArr, forcedPower, label: 'Recharge @ ' + trip.originName }); off += homeMin; }
         }
         return { ph, total: off, terminusDepartFrac: prof ? ((prof.charges.find(c => c.isTerminal) || {}).departSocFrac ?? null) : null };
+    }
+
+    // Expected traffic: the aircraft flies in from somewhere unspecified and charges here to full. Without the
+    // flight engine (the phone) the time and energy stored by recompute.js stand in.
+    function _visitPhases(trip, viewIdent, ctx) {
+        ctx = ctx || _desContext(trip);
+        const prof = _tripProfile(trip), c = prof && prof.charges[0], batt = batteryOf(trip), ident = trip.originIdent;
+        const fly = prof ? prof.totals.flightMin : num(trip, 'flightTimeH') * 60 * _route(_planeOf(trip));
+        const energy = c ? c.energyKwh : num(trip, 'legEnergy'), arrivalFrac = c ? c.arrivalSocFrac : null;
+        const power = _effPower(ctx.chargerAt(ident), batt, _maxKwOf(trip)), dur = _chargeMin(energy, power, batt, arrivalFrac);
+        const ph = [{ kind: 'fly', leg: 'out', start: 0, dur: fly, label: 'Fly to ' + trip.originName }];
+        if (dur > 0) ph.push({ kind: 'charge', at: 'dest', ident, name: trip.originName, atX: viewIdent === ident, start: fly, dur, power, energy, arrivalFrac, forcedPower: _forcedPower(trip), label: 'Charge @ ' + trip.originName });
+        return { ph, total: fly + (dur > 0 ? dur : 0), terminusDepartFrac: 1 };
     }
 
     // Multi-leg trip: walk the backend-precomputed legs[] and charges[]. Each
@@ -290,7 +312,7 @@ window.CNSScheduler = (function () {
             ? prof.charges.map(c => ({ ident: c.ident, name: c.name, role: c.role, energy_kwh: c.energyKwh, arrival_frac: c.arrivalSocFrac }))
             : [];
         legs.forEach((leg, i) => {
-            const legMin = (Number(leg.flight_time_h) || 0) * 60 * route;
+            const legMin = (Number(leg.flight_time_h) || 0) * 60 * route * _air(prof, i, leg.air) + _marginMin();
             const toName = (leg.to && leg.to.name) || '';
             ph.push({ kind: 'fly', leg: i, start: off, dur: legMin, label: 'Fly to ' + toName });
             off += legMin;
@@ -326,12 +348,57 @@ window.CNSScheduler = (function () {
         return Math.min(MAX_INSTANCES_PER_DAY, perDay);
     }
 
+    // ---------- expected traffic: when the visits land ----------
+    // 'even' and 'peaks' spread the LANDINGS over these hours; 'auto' leaves them to the global sim.
+    const VISIT_HOURS = { even: [[8 * 60, 20 * 60]], peaks: [[8 * 60, 10 * 60 + 30], [16 * 60, 18 * 60 + 30]] };
+    const AS_SPREAD = 'spread';   // a stored slot that follows the spread, next to ones the user moved (a number) or released (null)
+    const _spreadOf = (t) => (t && t.visit && Object.prototype.hasOwnProperty.call(VISIT_HOURS, t.spread)) ? t.spread : null;
+    /** Landing minutes of the spread visits at ONE airport: { tripId: [minute, …] }. The types are dealt over the
+        hours together: each keeps an even rhythm of its own, all landings are equally far apart, and no two
+        aircraft share a minute (as long as there are minutes enough). The network's order decides, so a
+        shared link gives the same day. */
+    function visitArrivals(trips) {
+        const out = {}, used = new Set();
+        Object.keys(VISIT_HOURS).forEach(spread => {
+            const group = trips.filter(t => _spreadOf(t) === spread && t.feasible !== false), hours = VISIT_HOURS[spread];
+            let odd = 0;   // an odd number can't be halved: the types take turns in which peak gets the extra one
+            const parts = group.map(t => { const n = instancesPerDay(t); out[t.id] = [];
+                return hours.length === 1 ? [n] : n % 2 ? (odd++ % 2 ? [(n - 1) / 2, (n + 1) / 2] : [(n + 1) / 2, (n - 1) / 2]) : [n / 2, n / 2]; });
+            hours.forEach(([from, to], h) => {
+                const row = [];
+                group.forEach((t, j) => { for (let k = 0; k < parts[j][h]; k++) row.push({ id: t.id, j, at: (k + 0.5) / parts[j][h] }); });
+                row.sort((a, b) => a.at - b.at || a.j - b.j);
+                row.forEach((v, i) => {
+                    const want = Math.round(from + (i + 0.5) * (to - from) / row.length);
+                    let m = want;   // taken by the other spread at this airport: the nearest free minute
+                    for (let d = 1; used.has(m) && d <= to - from; d++) m = want + d <= to && !used.has(want + d) ? want + d : want - d >= from ? want - d : want;
+                    used.add(m); out[v.id].push(m);
+                });
+            });
+        });
+        Object.values(out).forEach(a => a.sort((x, y) => x - y));
+        return out;
+    }
+    const _flyIn = (trip) => _visitPhases(trip, null, { chargerAt: () => 0 }).ph[0].dur;   // from take-off to landing at the current settings
+    const _spreadTakeoffs = (trip) => {
+        const fly = _flyIn(trip);
+        return (visitArrivals(tripsAt(trip.originIdent))[trip.id] || []).map(m => m - fly);
+    };
+
     // Stored take-offs of a trip's rotations: a number is FIXED (the user dragged it), null is
-    // AUTOMATIC (the global sim places it). Missing or resized (frequency change) → all automatic.
+    // AUTOMATIC (the global sim places it). A visit is fixed by its LANDING minute, so a longer flight in
+    // moves its take-off. Missing or resized (frequency change) → all automatic,
+    // or, for expected traffic, spread over the day again (worked out here, never stored).
     function _storedStarts(trip) {
         const sched = loadSched(), n = instancesPerDay(trip);
-        const arr = sched[trip.id];
-        if (Array.isArray(arr) && arr.length === n) return arr.map(v => (typeof v === 'number' && isFinite(v)) ? v : null);
+        const arr = sched[trip.id], fly = trip.visit ? _flyIn(trip) : 0;
+        const read = (v) => (typeof v === 'number' && isFinite(v)) ? v - fly : null;
+        if (_spreadOf(trip)) {
+            const own = Array.isArray(arr) && arr.length === n ? arr : new Array(n).fill(AS_SPREAD);
+            const at = own.includes(AS_SPREAD) ? _spreadTakeoffs(trip) : [];
+            return own.map((v, k) => v === AS_SPREAD ? (at[k] ?? null) : read(v));
+        }
+        if (Array.isArray(arr) && arr.length === n) return arr.map(read);
         sched[trip.id] = new Array(n).fill(null); saveSched(sched);
         return sched[trip.id].slice();
     }
@@ -351,7 +418,7 @@ window.CNSScheduler = (function () {
     function instanceStarts(trip) {
         const ls = runGlobal().lanes.filter(L => L.trip.id === trip.id);
         if (!ls.length) return _defaultLayout(trip, instancesPerDay(trip));
-        return ls[0].schedSlot != null ? ls.map(L => L.rotations[0].takeoff) : ls[0].rotations.map(r => r.takeoff);
+        return ls.flatMap(L => L.rotations.map(r => r.takeoff));
     }
 
     /** Fix rotation k of a trip at take-off `t` (minutes), or hand it back to automatic placement
@@ -361,20 +428,25 @@ window.CNSScheduler = (function () {
         const trip = loadTrips().find(x => x.id === tripId);
         if (!trip) return;
         const sched = loadSched(), n = instancesPerDay(trip);
-        const arr = (Array.isArray(sched[tripId]) && sched[tripId].length === n) ? sched[tripId].slice() : new Array(n).fill(null);
+        const arr = (Array.isArray(sched[tripId]) && sched[tripId].length === n) ? sched[tripId].slice() : new Array(n).fill(_spreadOf(trip) ? AS_SPREAD : null);
         if (t != null && !(fleetSeparate(trip) && n > 1)) {
             const L = runGlobal().lanes.find(x => x.trip.id === tripId);
             for (let j = 0; L && j < k; j++) if (typeof arr[j] !== 'number') arr[j] = Math.round(L.rotations[j].takeoff);
         }
-        arr[k] = (t == null) ? null : Math.round(t);
+        arr[k] = (t == null) ? null : Math.round(trip.visit ? t + _flyIn(trip) : t);
         sched[tripId] = arr; saveSched(sched);
     }
-    /** Every take-off back to automatic placement. */
-    function releaseAll() { saveSched({ _v: 2 }); }
-    /** Number of fixed take-offs in the network. */
-    function fixedCount() {
+    /** Every time fixed at airport `ident` (or in the network) given back: a take-off to automatic placement, expected
+        traffic to the spread its card describes. */
+    function releaseAll(ident) {
+        const s = ident ? loadSched() : { _v: 2 };
+        loadTrips().forEach(t => { if (ident && roleAt(t, ident)) delete s[t.id]; });
+        saveSched(s);
+    }
+    /** Number of times the user fixed at airport `ident` (or in the network); a landing on its spread is not one. */
+    function fixedCount(ident) {
         const s = loadSched();
-        return loadTrips().reduce((c, t) => { const a = s[t.id]; return c + (Array.isArray(a) && a.length === instancesPerDay(t) ? a.filter(v => typeof v === 'number').length : 0); }, 0);
+        return loadTrips().filter(t => (!ident || roleAt(t, ident)) && !(t.visit && t.feasible === false)).reduce((c, t) => { const a = s[t.id]; return c + (Array.isArray(a) && a.length === instancesPerDay(t) ? a.filter(v => typeof v === 'number').length : 0); }, 0);
     }
 
     // =====================================================================
@@ -428,7 +500,8 @@ window.CNSScheduler = (function () {
     // possible): at the bound and at every earlier moment a booking starts, the
     // bays free for the whole charge before it (strongest `want` for a multi-
     // charger aircraft). A stronger bay charges faster, so it can start later.
-    function _slotBefore(pool, bays, bound, want, durOf) {
+    // `eps` (visits): a slot that fits but for a rounding error still counts, and is trimmed to what is free.
+    function _slotBefore(pool, bays, bound, want, durOf, eps = 0) {
         const ends = [bound];
         bays.forEach(i => pool[i].busy.forEach(iv => { if (iv.s < bound) ends.push(iv.s); }));
         ends.sort((x, y) => y - x);
@@ -440,8 +513,14 @@ window.CNSScheduler = (function () {
             sets.forEach(set => {
                 if (set.length < want) return;
                 const dur = durOf(set), s = t - dur;
-                if (!set.every(i => _freeOver(pool[i], s, t))) return;
-                if (!best || s > best.start + 1e-6) best = { set, start: s, dur };
+                if (!set.every(i => _freeOver(pool[i], s + eps, t - eps))) return;
+                if (best && s <= best.start + 1e-6) return;
+                best = { set, start: s, dur };
+                if (eps) {
+                    let from = s, to = t;
+                    set.forEach(i => pool[i].busy.forEach(iv => { if (iv.e > from && iv.e <= s + eps) from = iv.e; if (iv.s < to && iv.s >= t - eps) to = iv.s; }));
+                    best = { set, start: from, dur: to - from };
+                }
             });
         }
         return best;
@@ -472,6 +551,15 @@ window.CNSScheduler = (function () {
         return best;
     }
 
+    // The chargers a visit may use: up to the one made for it (its own rating, or the next one up when that isn't
+    // there), and any other it can fully use. So a two-seater never holds the megawatt unit; with only smaller
+    // chargers here it takes those.
+    function _visitBays(pool, L) {
+        const all = pool.map((_, i) => i), own = +L.trip.chargerPower || 0, up = pool.map(b => b.power).filter(p => p >= own - 1e-9);
+        const top = Math.max(up.length ? Math.min(...up) : Infinity, +L.maxKw || 0);
+        return all.filter(i => pool[i].power <= top + 1e-9);
+    }
+
     // One schedule of the whole network (the plan: take-offs, charge order, bays).
     function _simulate() {
         // 1. Build lanes (aircraft) with their canonical phase template. `desired`
@@ -482,17 +570,18 @@ window.CNSScheduler = (function () {
         // have no `feasible` field → undefined !== false keeps them, unchanged.
         loadTrips().filter(t => t.feasible !== false).forEach(t => {
             const { ph, total } = tripPhases(t, null);     // charges carry .ident
-            const starts = _storedStarts(t);
+            const starts = _storedStarts(t), kept = loadSched()[t.id] || [];
+            const own = starts.map((_, k) => kept.length === starts.length && typeof kept[k] === 'number');   // fixed by the user, not only by its spread
             const base = { trip: t, ph, total, cap: batteryOf(t), nCh: _nChOf(t), maxKw: _maxKwOf(t) };
             if (fleetSeparate(t) && starts.length > 1) {
                 // Separate aircraft (fleet) → one lane each, can fly in parallel.
-                starts.forEach((d, k) => lanes.push({ ...base, desired: [d], planeIdx: k + 1, planeTotal: starts.length, schedSlot: k }));
+                starts.forEach((d, k) => lanes.push({ ...base, desired: [d], own: [own[k]], planeIdx: k + 1, planeTotal: starts.length, schedSlot: k }));
             } else {
                 // One shared aircraft doing sequential rotations → a single lane. When it flies >1x/day,
                 // only the FINAL rotation tops the base to 100% (interim-deficit); rotTpl carries the
                 // <=3 per-rotation phase-templates, else null (single template == today).
                 const rotTpl = (starts.length > 1) ? _rotationTemplates(t) : null;
-                lanes.push({ ...base, desired: starts, rotTpl });
+                lanes.push({ ...base, desired: starts, own, rotTpl });
             }
         });
 
@@ -526,7 +615,7 @@ window.CNSScheduler = (function () {
                 const seg = [];                            // ph indices that are real charges (per template)
                 tpl.ph.forEach((p, i) => { if (p.kind === 'charge' && p.dur > 0) seg.push(i); });
                 return {
-                    takeoff: 0, end: 0, cumShift: 0, nextC: 0, tpl, _chargeSeg: seg, fixed: d != null,
+                    takeoff: 0, end: 0, cumShift: 0, nextC: 0, tpl, _chargeSeg: seg, fixed: d != null, own: L.own[k],
                     // actual-timed copy of every phase (start filled in as we go)
                     phases: tpl.ph.map(p => ({
                         kind: p.kind, ident: p.ident || null, atRole: p.at,
@@ -583,6 +672,7 @@ window.CNSScheduler = (function () {
                 let bays = pool.map((_, i) => i);
                 const pinned = cph.forcedPower ? bays.filter(i => pool[i].power === cph.forcedPower) : [];
                 if (pinned.length) bays = pinned;
+                else if (L.trip.visit) bays = _visitBays(pool, L);
                 // A multi-charger aircraft (L.nCh > 1, catalog simultaneous_charging)
                 // claims up to nCh DISTINCT bays at once — all occupied for the same
                 // (shorter) duration, combined draw.
@@ -591,7 +681,7 @@ window.CNSScheduler = (function () {
                 // estimate. Power is the claimed slots' nameplate sum, each capped by the
                 // battery's acceptance (C-rate), then the published acceptance caps the
                 // COMBINED draw, so the recorded draw and duration are both physical.
-                const powerOn = (set) => _effPower(set.reduce((s, i) => s + _effPower(pool[i].power, L.cap), 0), L.cap, L.maxKw);
+                const powerOn = (set) => _effPower(set.reduce((s, i) => s + _capPower(pool[i].power, L.cap), 0), L.cap, L.maxKw);
                 const durOf = (set) => _chargeMin(cph.energy, powerOn(set), L.cap, cph.arrivalFrac);
                 const slot = _slot(pool, bays, e.arrival, want, durOf);
                 const phase = rot.phases[e.ci];
@@ -601,7 +691,7 @@ window.CNSScheduler = (function () {
                 phase.bays = slot.set;                // which chargers (smart charging flies the plan on them)
                 phase.wait = phase.queue = slot.start - e.arrival;   // queue wait at THIS airport
                 phase._bk = slot.dur > 0 ? slot.set.map(i => _book(pool[i], slot.start, slot.start + slot.dur)) : [];
-                phase._ctx = { pool, bays, want, powerOn, durOf };   // to re-plan it (step 5)
+                phase._ctx = { pool, bays, want, powerOn, durOf, eps: L.trip.visit ? 1e-6 : 0 };   // to re-plan it (step 5)
                 // Shift the rest of the rotation by the wait AND by any difference
                 // between the actual charger duration and the baked estimate.
                 rot.cumShift += phase.wait + (slot.dur - cph.dur);
@@ -631,7 +721,7 @@ window.CNSScheduler = (function () {
             const plan = [];
             let bound = rot.end - legs(idx[idx.length - 1] + 1, P.length);
             for (let j = idx.length - 1; j >= 0 && bound != null; j--) {
-                const c = P[idx[j]]._ctx, slot = _slotBefore(c.pool, c.bays, bound, c.want, c.durOf);
+                const c = P[idx[j]]._ctx, slot = _slotBefore(c.pool, c.bays, bound, c.want, c.durOf, c.eps);
                 plan[j] = slot;
                 bound = slot ? slot.start - legs(j ? idx[j - 1] + 1 : 0, idx[j]) : null;
             }
@@ -683,21 +773,43 @@ window.CNSScheduler = (function () {
     // (water-filling), in SMART_DT steps. A slowed charge holds its charger longer and delays everything
     // after it on that aircraft (its next take-off, its arrivals elsewhere). Causal, so the draw never
     // exceeds a limit and every charge still delivers exactly its energy. Off, or no limit = the plan.
+    // Time windows (cfg windows, tariff.js) give the limit its own value per part of the day; at 0 kW the charges
+    // there pause until the window ends. Windows start on whole minutes, so a step never straddles two limits.
     const SMART_DT = 0.25;   // minutes per allocation step (15 s)
     function gridLimits() {
         const st = _rs() && CNSSettings.loadAll ? CNSSettings.loadAll().smartCharging : null;
         if (!st || !st.enabled) return {};
         const gm = (_rs() && CNSSettings.gridDemandFactor) ? CNSSettings.gridDemandFactor() : 1, out = {}, cfg = loadCfg();
         // a limit at or above what the installed chargers can draw never binds: that airport flies the plan
-        Object.keys(cfg).forEach(id => { const g = +((cfg[id] || {}).gridLimitKw); if (!(g > 0)) return;
-            const inst = (getContext(id).fleetPowers || []).reduce((s, p) => s + (+p || 0), 0);
-            if (g / gm < inst - 1e-9) out[id] = { gridKw: g, kw: g / gm }; });
-        return out;   // kw: the aircraft-side limit (the grid also feeds the charger losses)
+        Object.keys(cfg).forEach(id => { const c = cfg[id] || {}, g = +c.gridLimitKw > 0 ? +c.gridLimitKw : null;
+            const steps = window.CNSTariff && CNSTariff.hasLimit(c) ? CNSTariff.limitSteps(c).map(s => ({ ...s, kw: s.kw == null ? Infinity : s.kw / gm })) : null;
+            if (!g && !steps) return;
+            const inst = (getContext(id).fleetPowers || []).reduce((s, p) => s + (+p || 0), 0), kw = g ? g / gm : Infinity;
+            if ((steps ? Math.min(...steps.map(s => s.kw)) : kw) < inst - 1e-9) out[id] = steps ? { gridKw: g, kw, steps } : { gridKw: g, kw }; });
+        return out;   // kw: the aircraft-side limit (the grid also feeds the charger losses); steps: the same over the day, with time windows
+    }
+    /** The limit that holds at minute t: the airport's own, or its step of the day. */
+    const _limitIn = (lim, t) => lim.steps ? lim.steps.find(s => t % 1440 < s.to) : lim;
+    /** The planned day flown under the limits. An airport whose time windows never bind is left out, so it keeps the
+        plan to the second; one that a delay elsewhere brings over its limit joins in the next round. */
+    function _fly(plan, limits) {
+        let on = {}, lanes = plan.lanes;
+        for (;;) {
+            const more = Object.keys(limits).filter(id => !on[id] && (!limits[id].steps || _exceeds(lanes, id, limits[id].steps)));
+            if (!more.length) return lanes;
+            more.forEach(id => { on[id] = limits[id]; });
+            lanes = _dispatch(plan, on).lanes;
+        }
+    }
+    function _exceeds(lanes, id, steps) {
+        let over = false;
+        CNSTariff.walk(steps, _curve(lanes, id).pts, (s, kw) => { if (kw > s.kw + 1e-6) over = true; });
+        return over;
     }
     function _dispatch(plan, limits) {
         // the flown day: the plan's lanes with fresh rotations (planned take-offs kept as the earliest departure)
         const lanes = plan.lanes.map(L => ({ ...L, rotations: L.rotations.map(r => ({
-            planned: r.takeoff, takeoff: r.takeoff, end: r.end, fixed: r.fixed, tpl: r.tpl, plannedStarts: r.phases.map(p => p.start), plannedBays: r.phases.map(p => p.bays || null),
+            planned: r.takeoff, takeoff: r.takeoff, end: r.end, fixed: r.fixed, own: r.own, tpl: r.tpl, plannedStarts: r.phases.map(p => p.start), plannedBays: r.phases.map(p => p.bays || null),
             phases: r.tpl.ph.map(p => ({ kind: p.kind, ident: p.ident || null, atRole: p.at, start: 0, dur: p.dur, power: p.power || 0, energy: p.energy || 0,
                 atIdx: p.atIdx, label: p.label, wait: 0, queue: 0, slow: 0 })),
         })) }));
@@ -707,14 +819,19 @@ window.CNSScheduler = (function () {
         const ev = [];                    // { t, seq, fn } by time, then insertion
         let seq = 0;
         const push = (t, fn) => { let lo = 0, hi = ev.length; while (lo < hi) { const m = (lo + hi) >> 1; if (ev[m].t < t || (ev[m].t === t && ev[m].seq < seq)) lo = m + 1; else hi = m; } ev.splice(lo, 0, { t, seq: seq++, fn }); };
+        // Look at an airport's queue again at `at`, once: every waiting charge asks for it, and re-arming per charge
+        // doubled the events with every aircraft that arrives early (a busy airport never finished).
+        const armed = new Set();
+        const arm = (id, at) => { const k = id + '|' + at; if (!armed.has(k)) { armed.add(k); push(at, tt => tryStart(id, tt)); } };
         // what the battery accepts over the coming step, read at its middle (the taper falls as it fills)
         const accAt = (x, e) => (_rs() && CNSSettings.acceptKw) ? CNSSettings.acceptKw(x.soc0 + e / Math.max(1e-9, x.B), x.P, x.B) : x.P;
         const acc = (x) => accAt(x, x.e + accAt(x, x.e) * SMART_DT / 120);
 
         function startPhase(li, k, pi, t) {
             const L = lanes[li], rot = L.rotations[k];
+            L.at = { k, pi };   // how far this aircraft got, should the day be cut
             if (pi >= rot.phases.length) {
-                rot.end = t;
+                rot.end = t; L.home = k + 1 >= L.rotations.length;
                 if (k + 1 < L.rotations.length) { const nx = L.rotations[k + 1]; push(Math.max(nx.planned, t), tt => { nx.takeoff = tt; startPhase(li, k + 1, 0, tt); }); }
                 return;
             }
@@ -724,14 +841,14 @@ window.CNSScheduler = (function () {
             // binds flies the plan exactly; only a slowed charge moves anything
             const notBefore = rot.plannedStarts[pi] != null ? rot.plannedStarts[pi] : t;
             (queue[ph.ident] = queue[ph.ident] || []).push({ li, k, pi, arrival: t, notBefore });
-            if (notBefore > t + 1e-9) push(notBefore, tt => tryStart(ph.ident, tt)); else tryStart(ph.ident, t);
+            if (notBefore > t + 1e-9) arm(ph.ident, notBefore); else tryStart(ph.ident, t);
         }
         // Start every waiting charge that has its chargers free (in arrival order; a pinned one only on its pinned power).
         function tryStart(id, t) {
             const pool = pools[id] || (pools[id] = [{ power: 0, busy: false }]), q = queue[id] || [];
             for (let n = 0; n < q.length; n++) {
                 const w = q[n], L = lanes[w.li], rot = L.rotations[w.k], tp = rot.tpl.ph[w.pi], ph = rot.phases[w.pi];
-                if (t < w.notBefore - 1e-9) { push(w.notBefore, tt => tryStart(id, tt)); continue; }   // (re)armed: a charger may free up before then
+                if (t < w.notBefore - 1e-9) { arm(id, w.notBefore); continue; }   // a charger may free up before then
                 let bays = pool.map((_, i) => i);
                 const pinned = tp.forcedPower ? bays.filter(i => pool[i].power === tp.forcedPower) : [];
                 if (pinned.length) bays = pinned;
@@ -742,13 +859,13 @@ window.CNSScheduler = (function () {
                 else { if (free.length < want) continue; set.push(...free.slice(0, want)); }
                 set.forEach(i => { pool[i].busy = true; });
                 q.splice(n, 1); n--;
-                const P = _effPower(set.reduce((s, i) => s + _effPower(pool[i].power, L.cap), 0), L.cap, L.maxKw);
+                const P = _effPower(set.reduce((s, i) => s + _capPower(pool[i].power, L.cap), 0), L.cap, L.maxKw);
                 ph.start = t; ph.wait = ph.queue = t - w.arrival; ph.power = P;
                 const ref = _chargeMin(tp.energy, P, L.cap, tp.arrivalFrac);   // the charge alone, at full power
                 const done = tt => { ph.dur = tt - ph.start; set.forEach(i => { pool[i].busy = false; }); startPhase(w.li, w.k, w.pi + 1, tt); tryStart(id, tt); };
                 if (!limits[id] || !(tp.energy > 0) || !(P > 0)) { push(t + ref, tt => { ph.dur = ref; done(tt); }); continue; }
                 (active[id] = active[id] || []).push({ ph, E: tp.energy, P, B: L.cap, ref, e: 0, series: [],
-                    soc0: tp.arrivalFrac != null ? tp.arrivalFrac : Math.max(0, 1 - tp.energy / Math.max(1e-9, L.cap)), done });
+                    soc0: tp.arrivalFrac != null ? tp.arrivalFrac : Math.max(0, 1 - tp.energy / Math.max(1e-9, L.cap)), lost: 0, done });
             }
         }
         // Share each limited airport's power over [t, t + dt): equal shares, the smallest wants filled first.
@@ -756,15 +873,17 @@ window.CNSScheduler = (function () {
             Object.keys(active).forEach(id => {
                 const on = active[id]; if (!on.length) return;
                 const wants = on.filter(x => x.ph.start < t + dt).map(x => ({ x, w: acc(x) })).sort((a, b) => a.w - b.w);
-                let left = limits[id].kw, n = wants.length;
+                const lim = _limitIn(limits[id], t), windowed = !!lim.w && lim.w.kw != null;
+                let left = lim.kw, n = wants.length;
                 wants.forEach(q => { q.g = Math.min(q.w, left / n); left -= q.g; n--; });
-                wants.forEach(({ x, g }) => {
+                wants.forEach(({ x, w, g }) => {
                     const t0 = Math.max(t, x.ph.start), h = (t + dt - t0) / 60;
+                    if (windowed && w > g + 1e-9 && h > 0) x.lost += (1 - g / w) * h * 60;   // the minutes this window costs the charge
                     if (!x.series.length || Math.abs(x.series[x.series.length - 1].kw - g) > 1e-6) x.series.push({ t: t0, kw: g });
                     if (!(g > 0) || h <= 0) return;
                     if (x.e + g * h >= x.E - 1e-9) {
-                        const tt = t0 + (x.E - x.e) / g * 60; x.e = x.E;
-                        on.splice(on.indexOf(x), 1); x.ph.series = x.series; const sl = (tt - x.ph.start) - x.ref; x.ph.slow = sl > 0.5 ? sl : 0;   // below half a minute it is the step, not the limit
+                        const tt = Math.min(t + dt, t0 + (x.E - x.e) / g * 60); x.e = x.E;   // never past the step by a rounding error: the next share gives its power away
+                        on.splice(on.indexOf(x), 1); x.ph.series = x.series; const sl = (tt - x.ph.start) - x.ref; x.ph.slow = sl > 0.5 ? sl : 0; x.ph.lost = x.lost;   // below half a minute it is the step, not the limit
                         push(tt, x.done);
                     } else x.e += g * h;
                 });
@@ -784,6 +903,21 @@ window.CNSScheduler = (function () {
             while (ev.length && ev[0].t < tEnd) { const e = ev.shift(); e.fn(e.t); }
             t = tEnd;
         }
+        // Cut at the horizon (no power all day, or a limit of a few kW): the charge an aircraft is stuck at ends there
+        // unfinished (`short` = the kWh it misses) and what it still had to fly is not flown.
+        lanes.forEach((L, li) => {
+            if (L.home) return;
+            const { k, pi } = L.at || { k: 0, pi: -1 };   // no `at`: its turn to take off never came
+            L.unserved = L.rotations.flatMap((r, j) => r.phases.filter((p, i) => (j > k || (j === k && i > pi)) && p.kind === 'charge' && p.dur > 0).map(p => p.ident));   // where it still had to charge
+            if (!L.at) { L.rotations = []; return; }
+            const rot = L.rotations[k], ph = rot.phases[pi];
+            L.rotations.length = k + 1;
+            if (!ph) return;   // home, its next rotation never left
+            rot.phases.length = pi + 1; rot.end = t;
+            const x = (active[ph.ident] || []).find(s => s.ph === ph), w = (queue[ph.ident] || []).find(q => q.li === li);
+            if (x) { ph.series = x.series; ph.dur = t - ph.start; ph.short = x.E - x.e; const sl = ph.dur - x.ref; ph.slow = sl > 0.5 ? sl : 0; }
+            else if (w) { ph.start = t; ph.dur = 0; ph.wait = ph.queue = t - w.arrival; ph.short = ph.energy; }
+        });
         return { lanes, pools: plan.pools };
     }
 
@@ -791,10 +925,10 @@ window.CNSScheduler = (function () {
         const stamp = _globalKey();
         if (stamp === _globalStamp && _globalCache) return _globalCache;
         _globalStamp = stamp;
-        const free = _simulate(), limits = gridLimits();
-        const g = Object.keys(limits).length ? _dispatch(free, limits) : free;
-        _globalCache = { lanes: g.lanes, pools: g.pools, free, smart: { limits } };
-        return _globalCache;
+        return _globalCache = _held(() => {
+            const free = _simulate(), limits = gridLimits();
+            return { lanes: _fly(free, limits), pools: free.pools, free, smart: { limits }, curves: {} };
+        });
     }
 
     // Per-airport view derived from the global simulation. Returns the lanes
@@ -833,11 +967,11 @@ window.CNSScheduler = (function () {
                         rel.push({
                             kind: ph.kind,
                             atX: ph.kind === 'charge' && ph.ident === ident,
-                            start: relStart, dur: ph.dur, power: ph.power, energy: ph.energy, slow: ph.slow || 0,
+                            start: relStart, dur: ph.dur, power: ph.power, energy: ph.energy, slow: ph.slow || 0, short: ph.short || 0,
                             atIdx: ph.atIdx, label: ph.label,
                         });
                     });
-                    return { takeoff: rot.takeoff, end: rot.end, fixed: rot.fixed, phases: rel };
+                    return { takeoff: rot.takeoff, end: rot.end, fixed: rot.fixed, own: rot.own, phases: rel };
                 }),
             });
         });
@@ -848,12 +982,16 @@ window.CNSScheduler = (function () {
     // the CC-CV taper: a step series [{ t, kw }] (kw holds until the next point) exact at every
     // charge start and end and following each taper minute by minute. The sum only rises when a
     // charge starts, so its maximum IS the coincident peak: every printed peak comes from here.
-    // ponytail: O(points × charges), fine for a day of a few hundred charges; sweep if that grows.
+    // Each point adds up the charges in progress only, in the order they were found; the answer is kept with the day.
     // Where smart charging shared a grid limit, a charge draws what it was given (ph.series); `opts.free`
     // reads the same day without smart charging (the demand it shaved).
     function loadCurve(ident, opts) {
-        const ch = [], g = runGlobal();
-        ((opts && opts.free) ? g.free : g).lanes.forEach(L => L.rotations.forEach(rot => rot.phases.forEach((ph, i) => {
+        const g = runGlobal(), src = opts && opts.free ? 'free' : 'flown', key = src + '|' + (ident || '');   // kept with the day: every row and tile asks for it
+        return g.curves[key] || (g.curves[key] = _held(() => _curve(src === 'free' ? g.free.lanes : g.lanes, ident)));
+    }
+    function _curve(lanes, ident) {
+        const ch = [];
+        lanes.forEach(L => L.rotations.forEach(rot => rot.phases.forEach((ph, i) => {
             if (ph.kind !== 'charge' || !(ph.dur > 0) || !ph.power || (ident && ph.ident !== ident)) return;
             const soc = (rot.tpl.ph[i] || {}).arrivalFrac, sr = ph.series;
             ch.push(sr ? { s: ph.start, e: ph.start + ph.dur, steps: sr.map(p => p.t), kw: t => { let v = 0; for (const p of sr) { if (p.t <= t + 1e-9) v = p.kw; else break; } return v; } }
@@ -861,22 +999,29 @@ window.CNSScheduler = (function () {
         })));
         const ts = new Set();
         ch.forEach(c => { ts.add(c.s); ts.add(c.e); for (let m = Math.ceil(c.s); m < c.e; m++) ts.add(m); (c.steps || []).forEach(t => { if (t >= c.s && t < c.e) ts.add(t); }); });
-        const pts = [];
+        const pts = [], byStart = ch.map((c, i) => i).sort((a, b) => ch[a].s - ch[b].s); let on = [], next = 0;
         [...ts].sort((a, b) => a - b).forEach(t => {
-            const kw = ch.reduce((sum, c) => sum + (t >= c.s && t < c.e ? c.kw(t) : 0), 0);
+            const n0 = next; while (next < ch.length && ch[byStart[next]].s <= t) on.push(byStart[next++]);
+            if (next > n0) on.sort((a, b) => a - b);
+            on = on.filter(i => t < ch[i].e);
+            const kw = on.reduce((sum, i) => sum + ch[i].kw(t), 0);
             if (!pts.length || Math.abs(pts[pts.length - 1].kw - kw) > 1e-6) pts.push({ t, kw });
         });
         return { pts, peakKw: pts.reduce((m, p) => Math.max(m, p.kw), 0) };
     }
 
     /** Smart charging at `ident` (or the network): the grid limit (grid side, null = none), the peak without
-     *  smart charging, and the charge minutes the limit added. */
+     *  smart charging, and the charge minutes the limit added (`windowMin`: those a time window caused; `unfinished`:
+     *  charges that never got their energy, those it never reached included). */
     function smartAt(ident) {
         const g = runGlobal(), lim = ident ? g.smart.limits[ident] : null;
-        let added = 0, slowed = 0;
-        g.lanes.forEach(L => L.rotations.forEach(rot => rot.phases.forEach(ph => { if (ph.kind === 'charge' && ph.slow > 0 && (!ident || ph.ident === ident)) { added += ph.slow; slowed++; } })));
+        let added = 0, slowed = 0, windowMin = 0, unfinished = 0;
+        g.lanes.forEach(L => (L.unserved || []).forEach(id => { if (!ident || id === ident) unfinished++; }));
+        g.lanes.forEach(L => L.rotations.forEach(rot => rot.phases.forEach(ph => { if (ph.kind !== 'charge' || (ident && ph.ident !== ident)) return;
+            if (ph.short > 0) { unfinished++; return; }
+            if (ph.slow > 0) { added += ph.slow; slowed++; windowMin += ph.lost || 0; } })));
         return { enabled: !!(_rs() && CNSSettings.loadAll && CNSSettings.loadAll().smartCharging.enabled), limitKw: lim ? lim.gridKw : null, limited: Object.keys(g.smart.limits),
-            freePeakKw: loadCurve(ident, { free: true }).peakKw, addedMin: added, slowed };
+            freePeakKw: loadCurve(ident, { free: true }).peakKw, addedMin: added, slowed, windowMin, unfinished };
     }
 
     function summary(ident) {
@@ -888,7 +1033,7 @@ window.CNSScheduler = (function () {
             if (!role) return;
             L.rotations.forEach(rot => {
                 rot.phases.forEach(ph => {
-                    if (ph.kind === 'charge' && ph.ident === ident && ph.dur > 0 && ph.power) chargeMin += ph.dur;
+                    if (ph.kind === 'charge' && ph.ident === ident && ph.dur > 0 && ph.power) chargeMin += ph.short > 0 ? Math.max(0, Math.min(ph.dur, DAY_END - ph.start)) : ph.dur;   // a charge that never finishes counts to closing time
                 });
                 // A one-way ORIGIN only sees the take-off here (the plane departs and
                 // lands elsewhere), so its on-airport activity ends at departure — not
@@ -1081,5 +1226,5 @@ window.CNSScheduler = (function () {
         _stamp = null; _ctx = {}; _globalStamp = null; _globalCache = null;
     }
 
-    return { init, renderInto, summary, smartAt, gridLimits, loadCurve, tripsAt, phasesAnim, instanceStarts, setTakeoff, releaseAll, fixedCount, roleAt, runGlobal, rotationsAt, tripPhases, whatIfChargers, DAY_START, DAY_END, SPAN };
+    return { init, visitArrivals, renderInto, summary, smartAt, gridLimits, loadCurve, tripsAt, phasesAnim, instanceStarts, setTakeoff, releaseAll, fixedCount, roleAt, runGlobal, rotationsAt, tripPhases, whatIfChargers, DAY_START, DAY_END, SPAN };
 })();

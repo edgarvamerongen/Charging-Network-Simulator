@@ -73,10 +73,10 @@
     // In the plan's wind a leg needs its air km (routing.js windFactor) + the arrival's divert in the wind ON ITS OWN
     // COURSE, to that airport's alternate (the manual pick, else the catalog's); the worst-case headwind only when the
     // alternate is unknown. A leg that only fails on its divert in this wind says so: change the wind or the divert.
-    const ww = ST() && ST().windWorstFactor ? ST().windWorstFactor(+p.speed_kmh || 0) : 1;
+    const ww = b => ST() && ST().windWorstFactor ? ST().windWorstFactor(+p.speed_kmh || 0, p, b) : 1;
     const divertOf = b => { const id = (b && b.ident && S.divertOverrides[b.ident]) || altOf(p, (b && UI.byId()[b.ident]) || b).ident; return id ? UI.byId()[id] : null; };
     const legNeed = (a, b, d) => { const ak = altReserveKm(b), alt = divertOf(b), air = d * R().windFactor(a, b, p);
-      const w = alt ? R().divertWindFactor(b, { lat: +alt.latitude_deg, lon: +alt.longitude_deg }, p) : { factor: ww, ok: true };
+      const w = alt ? R().divertWindFactor(b, { lat: +alt.latitude_deg, lon: +alt.longitude_deg }, p) : { factor: ww(b), ok: true };
       return { total: air + (ak > 0 ? ak * w.factor : 0), still: air + ak, ak, alt, w, b }; };
     const windy = [];
     for (let i = 0; i < c.length - 1; i++) { const d = R().haversineKm(c[i], c[i + 1]), out = legNeed(c[i], c[i + 1], d), ret = back ? legNeed(c[i + 1], c[i], d) : null;
@@ -84,19 +84,31 @@
       if (worst.total > maxLeg) { P.legIssues.push(i); if (worst.still <= maxLeg && worst.ak > 0 && worst.alt) windy.push(worst); } }
     if (P.legIssues.length) { const n = P.legIssues.length; P.error = windy.length ? divertWindNote(windy[0]) : `${n} leg${n > 1 ? 's' : ''} exceed${n > 1 ? '' : 's'} the aircraft's range. Add or change a stop.`; }
   }
+  /** The legs of the planned route that would not fit with `patch` in the settings (the practice band asks). */
+  function legIssuesWith(patch) {
+    if (S.trip === 'training') return [];
+    const keep = S.planned; S.planned = Object.assign({}, keep);   // validateRoute writes its verdict on S.planned
+    try { ST().whatIf(patch, validateRoute); return S.planned.legIssues; } finally { S.planned = keep; }
+  }
+  /** The wind in force, in words for a notice: { text, change (what the operator can do about it) }; null in still air. */
+  function windNow() {
+    const w = ST() && ST().loadAll ? ST().loadAll().wind : null, f = ST() && ST().forecast ? ST().forecast() : null;
+    if (f) return { text: 'the forecast wind', change: 'Pick another hour or cruise height' };
+    return w && w.enabled && w.mode !== 'live' && +w.kt > 0 ? { text: `${Math.round(+w.kt)} kt from ${String(Math.round(+w.fromDeg || 0) % 360).padStart(3, '0')}°`, change: 'Change the wind' } : null;
+  }
   /** When the router finds no route in wind: would it find one with the diverts flown in still air? Then the wind on
       the diverts is what rules the route out, and the operator should hear that (one extra search, only on failure). */
   function divertWindHint(t, manual, p) {
-    const w = (ST() && ST().loadAll) ? ST().loadAll().wind : null;
-    if (!w || !w.enabled || !(+w.kt > 0) || !(ST().alternateReserveEnabled && ST().alternateReserveEnabled(p))) return '';
+    const w = windNow();
+    if (!w || !(ST().alternateReserveEnabled && ST().alternateReserveEnabled(p))) return '';
     const r = R().planChain({ origin: t.origin, dest: t.dest, manualStops: manual, plane: p, allowedTypes: allowedTypes(), allAirports: UI.airports(), allowedIdents: plannerAllowedIdents(), blacklist: S.blacklist, maxLegKm: availableRangeKm(p), options: Object.assign(routingOptions(), { bothWays: S.trip === 'retour', divertStillAir: true }) });
-    return r && !r.error ? `No route in this wind: it flies in still air, but ${Math.round(+w.kt)} kt from ${String(Math.round(+w.fromDeg) % 360).padStart(3, '0')}° makes the diverts too costly. Change the wind, or pick other diverts (Map › Alternates).` : '';
+    return r && !r.error ? `No route in this wind: it flies in still air, but ${w.text} makes the diverts too costly. ${w.change}, or pick other diverts (Map › Alternates).` : '';
   }
   /** The notice for a leg that only fails on its divert in the plan's wind. */
   function divertWindNote(x) {
-    const w = (ST() && ST().loadAll) ? ST().loadAll().wind : {}, fmt = UI.fmt, wind = `${Math.round(+w.kt || 0)} kt from ${String(Math.round(+w.fromDeg || 0) % 360).padStart(3, '0')}°`;
+    const fmt = UI.fmt, w = windNow() || {};
     const what = x.w.ok ? `needs ${fmt.dist(x.ak * x.w.factor)} of range into the wind (${fmt.dist(x.ak)} in still air)` : `can't be flown: the aircraft can't make headway against it`;
-    return `In this wind (${wind}) the divert from ${x.b.ident} to ${x.alt.ident} ${what}. Change the wind, or pick another divert for ${x.b.ident} (Map › Alternates).`;
+    return `In this wind (${w.text}) the divert from ${x.b.ident} to ${x.alt.ident} ${what}. ${w.change}, or pick another divert for ${x.b.ident} (Map › Alternates).`;
   }
   function recomputeRoute() {
     const P = S.planned; P.stops = []; P.closing = []; P.error = null; P.legIssues = []; P.source = 'auto';
@@ -149,7 +161,7 @@
     // `airports: () => allAirports, isSuitable: () => _divertSuitable()` (index.html:6616-6620).
     // Passing values instead threw on every drag and made an ALT pick impossible.
     if (window.CNSDivertEdit) CNSDivertEdit.init({ map: UI.map.map, L: UI.G, airportByIdent: UI.byId(), airports: () => UI.airports(), isSuitable: () => divertSuitable(), onChange: onDivertChange });
-    if (window.CNSRangeGraph) CNSRangeGraph.init({ map: UI.map.map, L: UI.G, getReachKm: () => availableRangeKm(plane()) || 0, windAt: c => (ST() && ST().windLeg ? ST().windLeg(c, +(plane() || {}).speed_kmh || 0).factor : 1), airports: () => UI.airports(), allowedFor: () => { const types = allowedTypes(); const ids = plannerAllowedIdents(), lands = divertSuitable(); return ap => lands(ap) && (types.includes(ap.type) || ids.has(ap.ident)); } });   // the router's pool: size or network, AND a runway this aircraft can use (as the classic)
+    if (window.CNSRangeGraph) CNSRangeGraph.init({ map: UI.map.map, L: UI.G, getReachKm: () => availableRangeKm(plane()) || 0, windAt: (c, from, to) => (ST() && ST().windLeg ? ST().windLeg(c, +(plane() || {}).speed_kmh || 0, R().legAt(from, to, plane())).factor : 1), airports: () => UI.airports(), allowedFor: () => { const types = allowedTypes(); const ids = plannerAllowedIdents(), lands = divertSuitable(); return ap => lands(ap) && (types.includes(ap.type) || ids.has(ap.ident)); } });   // the router's pool: size or network, AND a runway this aircraft can use (as the classic)
   }
   function altPick(ident) { const full = UI.byId()[ident]; if (!full || !window.CNSDivertEdit) return; CNSDivertEdit.startAltPick({ ident, lat: +full.latitude_deg, lon: +full.longitude_deg }); UI.toast('Click an airport on the map to use it as the divert for ' + ident); }
   function altReset(ident) { delete S.divertOverrides[ident]; replan(); UI.render(); UI.map.drawRoute(false); UI.map.drawAlternates(); }
@@ -171,5 +183,5 @@
     if (_fit.size > 500) _fit.clear(); _fit.set(key, out); return out;
   }
 
-  UI.planner = { fitFor, availableRangeKm, availRangeShownKm, terminus, chain, replan, noRouteRemedy, divertSuitable, alternatesChain, plannerAllowedIdents, routingOptions, initMap, altPick, altReset, pickPending, notifyAirportPick, wp };
+  UI.planner = { legIssuesWith, fitFor, availableRangeKm, availRangeShownKm, terminus, chain, replan, noRouteRemedy, divertSuitable, alternatesChain, plannerAllowedIdents, routingOptions, initMap, altPick, altReset, pickPending, notifyAirportPick, wp };
 })();

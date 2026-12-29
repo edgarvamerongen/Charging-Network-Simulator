@@ -1,5 +1,7 @@
 import base64
 import contextlib
+import gzip
+import hashlib
 import hmac
 import json
 import math
@@ -18,7 +20,7 @@ except ImportError:
 
 from urllib.parse import quote
 from flask import (Flask, render_template, request, jsonify, send_from_directory,
-                   url_for, Response, redirect, make_response, session, abort)
+                   url_for, Response, redirect, make_response, session, abort, send_file)
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash
 from sim import Simulator, haversine
@@ -29,6 +31,10 @@ import shares
 import airport_resolver
 import flight_import
 import notion_sync
+import catalog_page
+import charger_status
+import weather
+import airport_weather
 
 app = Flask(__name__)
 # Behind the local reverse proxy (Caddy on the VPS) every request reaches gunicorn
@@ -116,6 +122,8 @@ app.config.update(
 # images, never user data.
 _PUBLIC_ENDPOINTS = {'login', 'logout', 'healthz', 'static', 'pics', 'plane_images',
                      'embed', 'api_import', 'sync_catalog',
+                     # The aircraft catalogue: public on purpose, its content is whitelisted in catalog_page.py.
+                     'catalog',
                      # Quick Scan (static page on nrg2fly.com — can't log in).
                      # Both are per-IP rate-limited; see their route comments.
                      'public_airport_search', 'public_airport_photo'}
@@ -619,13 +627,52 @@ def index_mobile():
     return render_template('index_mobile.html', planes=simulator.planes, chargers=simulator.chargers)
 
 
+# ---- the public aircraft catalogue ---------------------------------------------
+# No login, no session, no cookies. catalog_page.py decides what may be shown; the finished page is kept until the
+# catalog file changes, so an anonymous visitor costs a dict lookup.
+def _catalog():
+    return catalog_page.current(simulator.planes, simulator.base_dir, DATA_DIR)
+
+
+@app.route('/catalog', strict_slashes=False)
+def catalog():
+    cat = _catalog()
+    aircraft = request.args.get('aircraft', '')
+    aircraft = aircraft if aircraft in cat['photos'] else ''      # known ids only: they bound the page cache
+    page = cat['pages'].get(aircraft)
+    if page is None:
+        import gzip
+        html = render_template('catalog.html', asset_version=ASSET_VERSION, site=catalog_page.SITE, stages=catalog_page.STAGES,
+                               shown=next((a for a in cat['data']['fleet'] if a['key'] == aircraft), None), **cat['data']).encode()
+        page = cat['pages'][aircraft] = (html, gzip.compress(html, 6), catalog_page.version(html))
+    html, gz, etag = page
+    zipped = _accepts_gzip()
+    resp = app.response_class(gz if zipped else html, mimetype='text/html')
+    if zipped:
+        resp.headers['Content-Encoding'] = 'gzip'
+    resp.set_etag(etag + ('-gz' if zipped else ''))
+    resp.headers['Vary'] = 'Accept-Encoding'
+    resp.headers['Cache-Control'] = 'private, max-age=300'      # private: a signed-in visitor's response renews their session
+    return resp.make_conditional(request)
+
+
 @app.route('/pics/<path:filename>')
 def pics(filename):
     return send_from_directory('pics', filename)
 
 
 @app.route('/plane-images/<path:filename>')
-def plane_images(filename):
+@app.route('/plane-images/card/<aircraft>-<int:width>.<any(webp,jpg):ext>')
+def plane_images(filename=None, aircraft=None, width=None, ext=None):
+    if aircraft:      # the catalogue's small versions, asked for by aircraft and made once per size
+        src = _catalog()['photos'].get(aircraft)
+        if (ext, width) not in catalog_page.PHOTO_SIZES or not src or not os.path.isfile(src):
+            abort(404)
+        small = catalog_page.small_photo(src, os.path.join(DATA_DIR, 'plane_images_small'), aircraft, width, ext)
+        out = small or src
+        resp = send_file(out, download_name=aircraft + os.path.splitext(out)[1])   # not the file's own name
+        resp.headers['Cache-Control'] = 'private, max-age=2592000'      # 30 days; private: see catalog() above
+        return resp
     # Aircraft photos uploaded in Notion, downloaded by notion_sync.py into
     # data/plane_images/ (Notion's own file urls are short-lived signed links).
     # Public for the same reason as /pics: catalog imagery only, never user data;
@@ -929,6 +976,69 @@ def get_airport_chargers_one(icao):
     if airport is None:
         return jsonify({"error": "not found"}), 404
     return jsonify(airport)
+
+
+# Live status of those chargers, where a site has a source for it (charger_status.py). Behind the login
+# like the rest; a provider that is down gives stale or unknown statuses here, never an error.
+LIVE_CHARGERS = charger_status.LiveStatus(AIRPORT_CHARGERS)
+
+
+@app.route('/api/charger-status', methods=['GET'])
+def get_charger_status():
+    resp = jsonify(LIVE_CHARGERS.answer())
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+# ---- live weather --------------------------------------------------------------
+# The forecast wind field (weather.py) and the airports' reports (airport_weather.py): NOAA, fetched for everybody together and kept
+# in data/weather/. Nothing is fetched, and no thread runs, until somebody asks.
+WEATHER_DIR = os.environ.get('CNS_WEATHER_DIR') or os.path.join(DATA_DIR, 'weather')
+
+
+def _airport_place(ident):
+    ap = _airport_by_ident(ident)
+    return (ap['latitude_deg'], ap['longitude_deg']) if ap and '' not in (ap['latitude_deg'], ap['longitude_deg']) else None
+
+
+FORECAST = weather.Forecast(WEATHER_DIR)
+AIRPORT_CONDITIONS = airport_weather.AirportConditions(WEATHER_DIR, _airport_place)
+
+
+def _weather_answer(source, ask):
+    """`ask(hour)` -> the answer as compact JSON, gzipped when the browser takes it; 400 for a question that cannot be answered,
+    503 with Retry-After when there is no weather to be had right now."""
+    asked = request.args.get('t', 'now')
+    try:
+        body = json.dumps(ask(weather.parse_hour(asked, source.clock())), separators=(',', ':')).encode()
+    except weather.BadRequest as e:
+        return jsonify({'error': str(e)}), 400
+    except (weather.Unavailable, OSError) as e:
+        if isinstance(e, OSError):      # a full disk, say: the folder is where both workers meet
+            app.logger.exception('weather folder')
+            e = weather.Unavailable('The weather cannot be had right now. Try again in a few minutes.', 60)
+        resp = jsonify({'error': str(e)})
+        resp.status_code, resp.headers['Retry-After'], resp.headers['Cache-Control'] = 503, str(e.retry), 'no-store'
+        return resp
+    etag = hashlib.sha1(body).hexdigest()[:16]
+    zipped = _accepts_gzip()
+    resp = app.response_class(gzip.compress(body, 5) if zipped else body, mimetype='application/json')
+    if zipped:
+        resp.headers['Content-Encoding'] = 'gzip'
+    resp.set_etag(etag + ('-gz' if zipped else ''))
+    resp.headers['Vary'] = 'Accept-Encoding'
+    resp.headers['Cache-Control'] = 'private, max-age=' + ('60' if asked == 'now' else '300')     # a newer run or report may come in
+    return resp.make_conditional(request)
+
+
+@app.route('/api/weather/field', methods=['GET'])
+def get_weather_field():
+    return _weather_answer(FORECAST, lambda hour: FORECAST.field(weather.parse_box(request.args.get('box')), hour))
+
+
+@app.route('/api/weather/airports', methods=['GET'])
+def get_weather_airports():
+    return _weather_answer(AIRPORT_CONDITIONS, lambda hour: AIRPORT_CONDITIONS.answer(airport_weather.parse_ids(request.args.get('ids')), hour))
 
 
 # ---- custom chargers (shared across all visitors on this server) ----

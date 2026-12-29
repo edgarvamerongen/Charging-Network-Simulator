@@ -26,7 +26,7 @@ export const module = 'shell';
 const j = v => JSON.stringify(v);
 const BETA = 'beta_alia', CH = 'dc_320', O = 'EHLE', D = 'EDDF';
 const KEY = 'cns_settings_v5';
-const MODEL_KEYS = ['landingReserve', 'alternateReserve', 'climbModel', 'sidStarPadding', 'routingPadding', 'chargeTaper', 'chargeTarget', 'chargerEfficiency'];
+const MODEL_KEYS = ['landingReserve', 'alternateReserve', 'climbModel', 'sidStarPadding', 'routingPadding', 'practiceMargin', 'chargeTaper', 'chargeTarget', 'chargerEfficiency'];
 const canon = v => Array.isArray(v) ? v.map(canon) : (v && typeof v === 'object') ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canon(v[k])])) : v;
 const same = (a, b) => j(canon(a)) === j(canon(b));
 const ws = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -121,8 +121,8 @@ export default async function run(ctx) {
     const st = await openDialog();
     const model = st.rows.filter(r => r.key), tariff = st.rows.filter(r => !r.key);
     const fails = [];
-    if (st.rows.length !== 10) fails.push(`${st.rows.length} .msr rows (want 8 model rows + tariff + distance units)`);
-    if (model.length !== 8 || MODEL_KEYS.some(k => !model.find(r => r.key === k))) fails.push(`model rows ${j(model.map(r => r.key))} ≠ ${j(MODEL_KEYS)}`);
+    if (st.rows.length !== MODEL_KEYS.length + 2) fails.push(`${st.rows.length} .msr rows (want ${MODEL_KEYS.length} model rows + tariff + distance units)`);
+    if (model.length !== MODEL_KEYS.length || MODEL_KEYS.some(k => !model.find(r => r.key === k))) fails.push(`model rows ${j(model.map(r => r.key))} ≠ ${j(MODEL_KEYS)}`);
     if (!tariff.some(r => /Charge tariff/.test(r.name) && r.sliders.find(s => s.ms === 'rate'))) fails.push('no tariff row with a [data-ms=rate] slider');
     if (!tariff.some(r => /Distance units/.test(r.name))) fails.push('no distance units row');
     for (const r of model) { const en = !!st.loadAll[r.key].enabled; if (r.on !== en) fails.push(`${r.key}: switch ${r.on} vs stored enabled ${en}`); if (r.off !== !en) fails.push(`${r.key}: .off ${r.off} vs enabled ${en}`); for (const s of r.sliders) if (s.disabled !== !en) fails.push(`${r.key}.${s.f}: disabled ${s.disabled} while enabled ${en}`); }
@@ -443,7 +443,7 @@ export default async function run(ctx) {
     let opened = true; try { await v2.waitFor(`!document.querySelector('#modal').hidden && !!document.querySelector('#modalBox .ms')`, 5000, 50); } catch (e) { opened = false; }
     await v2.sleep(150); const st = await dlg(); await ctx.screenshot(v2, 'deep-link');
     await closeDialog();
-    if (!opened || !st.isMs || st.rows.length !== 10) throw new Error(`/#settings: dialog open=${st.open} ms=${st.isMs} rows=${st.rows.length}`);
+    if (!opened || !st.isMs || st.rows.length !== MODEL_KEYS.length + 2) throw new Error(`/#settings: dialog open=${st.open} ms=${st.isMs} rows=${st.rows.length}`);
     return { detail: `/#settings boots with the Model settings dialog open (${st.rows.length} rows, badge "${st.badge.text}", focus on open ${j(st.active)})`, repro: 'v2: navigate to /#settings', evidence: [ctx.shot('deep-link')] };
   }, { retry: 0 });
 

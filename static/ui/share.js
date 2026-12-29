@@ -9,28 +9,40 @@
     const ms = (window.CNSShare && CNSShare.settingsDelta) ? CNSShare.settingsDelta() : null; if (ms) st.ms = ms;
     return st;
   }
+  /** A forecast travels with the link (weather.js intoLink): one that is still on its way is waited for. */
+  async function withWeather() { if (UI.weather.status().kind === 'loading') { UI.toast('Waiting for the forecast…'); await UI.weather.settled(); } }
   async function copyRouteLink() {
-    let url; try { url = await CNSShare.createShortLink(currentState()); } catch (e) { UI.toast('Share link failed. Check the connection and try again.'); return; }
+    await withWeather();
+    let url; try { url = await CNSShare.createShortLink(UI.weather.intoLink(currentState())); } catch (e) { UI.toast('Share link failed. Check the connection and try again.'); return; }
     try { await navigator.clipboard.writeText(url); UI.toast('Link copied'); } catch (e) { window.prompt('Copy this shareable link:', url); }
   }
   async function copyBuildLink() {
     if (!window.CNSBuildShare) return;
-    try { await CNSBuildShare.copyBuildLink({ createShortLink: st => CNSShare.createShortLink(st), writeText: async t => { await navigator.clipboard.writeText(t); }   /* CNSBuildShare shows its own .cns-share-toast; a second toast here would double up */ }); }
+    await withWeather();
+    try { await CNSBuildShare.copyBuildLink({ createShortLink: st => CNSShare.createShortLink(UI.weather.intoLink(st, true)), writeText: async t => { await navigator.clipboard.writeText(t); }   /* CNSBuildShare shows its own .cns-share-toast; a second toast here would double up */ }); }
     catch (e) { UI.toast('Build link failed: ' + e.message); }
+  }
+  /** The toast after opening a link. It opens with its own settings: when those took the place of the reader's, it says so
+      and Undo puts theirs back (the route or network stays). */
+  function opened(text, own, changed) {
+    if (JSON.stringify(CNSSettings.loadAll()) === JSON.stringify(own)) { UI.toast(text); return; }
+    UI.toast(changed, { label: 'Undo', run: () => { CNSSettings.save(own, true); UI.toast('Your own settings are back'); } });
   }
   async function applyState(st) {
     if (!st) return false;
-    if (st.k === 'build' && window.CNSBuildShare) { await CNSBuildShare.applyBuild(st, null, { planeById: id => UI.PLANES.find(p => p.id === id), chargerById: id => (window.CHARGERS_BY_ID || {})[id] }); UI.network.recomputeAll(); UI.folderChanged(); UI.setMode('network'); UI.map.drawNet(); UI.map.fitNet(); UI.toast(`Build restored: ${CNSDemand.loadFolder().length} routes`); return true; }
+    const own = CNSSettings.loadAll(), withLink = 'Opened with the settings of this link';
+    if (window.CNSWeather && st.ms) st = Object.assign({}, st, { ms: CNSWeather.fromLink(st) });   // the weather saved with it, or none: never the reader's own
+    if (st.k === 'build' && window.CNSBuildShare) { const r = await CNSBuildShare.applyBuild(st, null, { planeById: id => UI.PLANES.find(p => p.id === id), chargerById: id => (window.CHARGERS_BY_ID || {})[id] }); if (!r.restored) { UI.toast('This share link could not be opened'); return true; } UI.network.recomputeAll(); UI.folderChanged(); UI.setMode('network'); UI.map.drawNet(); UI.map.fitNet(); const done = `Build restored: ${UI.visits.restored(CNSDemand.loadFolder())}`; opened(done, own, `${done}. ${withLink}`); return true; }
     if (st.v == null) return false;
+    st = CNSBuildShare.cleanRoute(st);
     const by = UI.byId();
     if (st.a && UI.PLANES.find(p => p.id === st.a)) S.planeId = st.a;
     if (st.c && UI.CHARGERS.find(c => c.id === st.c)) S.chargerId = st.c;
     if (st.o && by[st.o]) S.origin = by[st.o]; S.dest = by[st.d] || null;   // an embed's range card names only a departure
-    S.stops = (st.s || []).map(id => by[id]).filter(Boolean);
-    S.trip = ({ oneway: 'one-way', 'one-way': 'one-way', retour: 'retour', circular: 'circular', training: 'training' })[st.t] || 'one-way';
-    if (st.f) { S.freq = Math.max(1, +st.f.n || 1); S.per = st.f.u === 'week' ? 'week' : 'day'; }
-    if (st.ms && window.CNSSettings && CNSSettings.save) { try { CNSSettings.save(st.ms); } catch (e) { console.warn('[v2] share settings not applied', e); } }
-    UI.plan.onFormChange(true); if (S.dest || S.trip === 'training') await UI.plan.simulate(); UI.toast('Shared route opened'); return true;
+    S.stops = st.s.map(id => by[id]).filter(Boolean);
+    S.trip = st.t; S.freq = st.f.n; S.per = st.f.u;
+    CNSSettings.save(st.ms, true);   // over the defaults: the sender's figures, whatever was on here
+    UI.plan.onFormChange(true); if (S.dest || S.trip === 'training') await UI.plan.simulate(); opened('Shared route opened', own, withLink); return true;
   }
   // Links that carry the state in the hash (#r=...): every /embed card clicks through to one.
   async function openHashLink() {
