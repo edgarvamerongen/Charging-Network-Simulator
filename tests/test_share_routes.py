@@ -69,14 +69,14 @@ class ShareRoutesTest(unittest.TestCase):
         ).get_json()['slug']
         r = self.client.get('/s/' + slug)
         self.assertEqual(r.status_code, 200)
-        self.assertIn(b'window.__CNS_SHARE__ = ', r.data)  # the injection assignment
+        self.assertNotIn(b'shareState: null', r.data)  # the injection assignment
         self.assertIn(INJECT_MARK.encode(), r.data)        # the stored blob
 
     def test_open_unknown_slug_boots_without_injection(self):
         self._login()
         r = self.client.get('/s/zzzzzzz')
         self.assertEqual(r.status_code, 200)
-        self.assertNotIn(b'window.__CNS_SHARE__ = ', r.data)  # no injection line
+        self.assertIn(b'shareState: null', r.data)  # no injection line
 
     def test_open_requires_auth_via_redirect(self):
         r = self.client.get('/s/zzzzzzz')
@@ -90,6 +90,6 @@ class ShareRoutesTest(unittest.TestCase):
         slug = self.client.post('/api/share', json={'state': build}).get_json()['slug']
         r = self.client.get('/s/' + slug)
         self.assertEqual(r.status_code, 200)
-        self.assertIn(b'window.__CNS_SHARE__ = ', r.data)
+        self.assertNotIn(b'shareState: null', r.data)
         self.assertIn(b'"k": "build"', r.data)
         self.assertIn(INJECT_MARK.encode(), r.data)

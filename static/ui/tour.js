@@ -15,7 +15,7 @@
   const STEPS = () => [
     { el: '#rail', title: 'Plan a route', desc: 'Pick an aircraft, a departure and a destination. Where a leg is longer than the usable reach the planner adds charging stops; remove one to plan around it. The search field (⌘K) finds airports, aircraft and every action.', next: ensureResult },
     { el: '.stats', title: 'The result', desc: 'Energy, block time, charging time and revenue for one flight, from the same engine as the advisory report. Calculation shows the chain behind each figure.' },
-    { el: '[data-act=add]', title: 'Add to network', desc: 'Each flight adds charging demand at the airports it charges at. The network is shared with the classic version.', next: ensureNetwork },
+    { el: '[data-act=add]', title: 'Add to network', desc: 'Each flight adds charging demand at the airports it charges at.', next: ensureNetwork },
     { el: '#rail', title: 'Network', desc: 'Per airport: flights, energy, peak load and revenue. Open an airport to size its chargers and see how long they delay the flights.', next: openDay, prev: () => UI.setMode('plan') },
     { el: '#drawer', title: 'The day', desc: 'Take-offs are placed so aircraft do not queue for a charger; a wait shows where the day is too full. Drag a rotation to fix its take-off, double-click to release it.' },
   ];

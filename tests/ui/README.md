@@ -38,8 +38,8 @@ export default async function run(ctx) {
 | member | what |
 |---|---|
 | `base`, `out`, `outRoot`, `tmp`, `state` | server URL · `$CNS_UI_OUT/<component>` · `$CNS_UI_OUT` · scratch · free-form bag between checks |
-| `v2Page({hash, seedLocalStorage, browser})` | launches Chrome (own profile + download dir) unless `browser` is given, opens `/v2`, waits for the v2 boot predicate, hooks map move/zoom into `__cns.moving` |
-| `classicPage(browser, {seedLocalStorage})` | second tab in the SAME profile at `/?desktop=1`, waits for `airportByIdent` + `lastResult` |
+| `v2Page({hash, seedLocalStorage, browser})` | launches Chrome (own profile + download dir) unless `browser` is given, opens `/`, waits for the v2 boot predicate, hooks map move/zoom into `__cns.moving` |
+| `classicPage(browser, {seedLocalStorage})` | second tab in the SAME profile at `/classic`, waits for `airportByIdent` + `lastResult` |
 | `check(name, fn, {retry:1})` | records `{name, ok, detail, repro, evidence, ms, flaky}`; `fn` may return a string (detail) or `{detail, repro, evidence}`; a throw = fail; passing on the retry marks `flaky`. Use `retry:0` for checks with side effects. `--only` skips non-matching names |
 | `cleanup(fn)` | LIFO, always runs (`ctx.finish()`), e.g. DELETE the `UI-TEST-…` custom charger you created |
 | `screenshot(page, name)` / `shot(name)` | write / path of `$CNS_UI_OUT/<component>/<name>.png` |

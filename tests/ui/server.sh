@@ -12,6 +12,7 @@ PIDFILE="$SCRATCH/server.pid"
 LOG="$SCRATCH/server.log"
 PORT="${PORT:-5097}"
 export PORT DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib
+export CNS_CLASSIC=1   # serves the classic shell at /classic, the reference of the parity checks
 
 alive() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
 health() { curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/healthz" 2>/dev/null; }

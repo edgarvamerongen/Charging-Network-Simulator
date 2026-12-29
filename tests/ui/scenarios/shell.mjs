@@ -37,12 +37,12 @@ async function waitToast(page, re, timeout = 4000) {
 }
 async function openV2(ctx, browser, { label = 'v2', hash, seedLocalStorage, url, boot = 'v2', timeout } = {}) {
   const p = await browser.newPage(label); await installToastRecorder(p); ctx.pages.push(p);
-  await p.goto(url || (ctx.base + '/v2'), { hash, seedLocalStorage, boot, timeout });
+  await p.goto(url || (ctx.base + '/'), { hash, seedLocalStorage, boot, timeout });
   return p;
 }
 async function openClassic(ctx, browser, { label = 'classic', url, seedLocalStorage, hash, timeout } = {}) {
   const p = await browser.newPage(label); await installToastRecorder(p); ctx.pages.push(p);
-  await p.goto(url || (ctx.base + '/?desktop=1'), { hash, seedLocalStorage, boot: 'classic', timeout });
+  await p.goto(url || (ctx.base + '/classic'), { hash, seedLocalStorage, boot: 'classic', timeout });
   return p;
 }
 async function closePage(ctx, page) {
@@ -202,13 +202,13 @@ export default async function run(ctx) {
     const clip = await v2.eval('__cns.clip.at(-1)');
     const hit = await waitToast(v2, /Link copied/, 2000);
     if (resp.status !== 200) throw new Error(`POST /api/share → ${resp.status} ${j(body)}`);
-    if (!clip.includes('/v2/s/' + body.slug)) throw new Error(`clipboard "${clip}" does not contain /v2/s/${body.slug}`);
+    if (!clip.includes('/s/' + body.slug)) throw new Error(`clipboard "${clip}" does not contain /s/${body.slug}`);
     if (!hit) throw new Error('no "Link copied" toast — ' + j(await toasts(v2)));
     return { detail: `rail=${st0.rail}; POST /api/share ${resp.status} slug=${body.slug}; clipboard=${clip}; toast "${hit.text}"`, repro: 'v2 form state: click #shareBtn, click [data-exp=share]' };
   }, { retry: 0 });
 
   // =============================================================================================
-  // 3. route share: create in v2 (real click on the result's [data-act=share]) → open /v2/s/<slug> in a
+  // 3. route share: create in v2 (real click on the result's [data-act=share]) → open /s/<slug> in a
   //    fresh page → open /s/<slug> in the classic. Non-default everything so a restore is provable.
   const ROUTE = { o: 'EHRD', stops: ['EHLE'], d: 'EDDH', plane: 'elysian_e9x', charger: 'dc_2400', trip: 'one-way', freq: 3, per: 'week' };
   await ctx.check('share-create-open-post', async () => {
@@ -229,11 +229,28 @@ export default async function run(ctx) {
     const hit = await waitToast(v2, /Link copied/, 2000);
     await ctx.screenshot(v2, 'share-create');
     if (resp.status !== 200 || !body.slug) throw new Error(`POST /api/share → ${resp.status} ${j(body)}`);
-    if (!clip.startsWith('http://127.0.0.1') || !clip.includes('/v2/s/' + body.slug)) throw new Error(`clipboard "${clip}" is not the /v2/s/${body.slug} link`);
+    if (!clip.startsWith('http://127.0.0.1') || !clip.includes('/s/' + body.slug)) throw new Error(`clipboard "${clip}" is not the /s/${body.slug} link`);
     ctx.state.share = { slug: body.slug, url: clip, serverUrl: body.url };
     if (!hit) throw new Error('no "Link copied" toast — ' + j(await toasts(v2)));
     return { detail: `state ${j({ o: st.o, stops: st.stops, d: st.d, plane: st.plane, charger: st.charger, trip: st.trip, freq: st.freq, per: st.per, legs: st.legs, distKm: st.distKm })}; POST /api/share ${resp.status} → ${body.url}; clipboard ${clip}; toast "${hit.text}"`,
       repro: 'v2: set EHRD → EHLE → EDDH, elysian_e9x, dc_2400, 3/week; real click [data-act=simulate] then [data-act=share]', evidence: [ctx.shot('share-create')] };
+  }, { retry: 0 });
+
+  // An /embed card clicks through to /#r=<state>: a route card opens simulated, a range card (departure only) without a destination.
+  await ctx.check('embed-click-through', async () => {
+    const out = [];
+    for (const [q, o, d] of [['origin=EHRD&destination=EDDH&plane=beta_alia', 'EHRD', 'EDDH'], ['origin=EHRD&plane=beta_alia', 'EHRD', null]]) {
+      const html = await fetch(`${base}/embed?${q}`).then(r => r.text());
+      const link = (html.match(/https?:\/\/[^"'\s]*\/#r=[\w-]+/) || [])[0];
+      if (!link) throw new Error('no #r= link in /embed?' + q);
+      const p = await openV2(ctx, await ctx.browser(), { label: 'v2-embed', url: base + '/', hash: link.split('#')[1] });
+      await waitToast(p, /Shared route opened/, 8000);
+      const st = await p.eval(`({ o: CNSUI.S.origin && CNSUI.S.origin.ident, d: CNSUI.S.dest && CNSUI.S.dest.ident, result: !!CNSUI.S.result })`);
+      if (st.o !== o || st.d !== d || st.result !== !!d) throw new Error(`/embed?${q} opened as ${j(st)}`);
+      if (p.exceptions().length) throw new Error(p.exceptions().map(e => e.text).join(' || '));
+      out.push(j(st));
+    }
+    return { detail: out.join('; '), repro: 'open the click-through link of an /embed card' };
   }, { retry: 0 });
 
   await ctx.check('share-create-open-v2', async () => {
@@ -253,13 +270,13 @@ export default async function run(ctx) {
     const ex = p.exceptions(); if (ex.length) diff.push('exceptions: ' + ex.map(e => e.text).join(' || '));
     if (diff.length) throw new Error(diff.join(' | '));
     return { detail: `${ctx.state.share.url} → shareState.v=${st.shareV}, ${st.o} → ${st.stops.join(' → ')} → ${st.d}, ${st.plane}, ${st.charger}, ${st.trip}, ${st.freq}/${st.per}, rail=${st.rail}, legs=${st.legs}, dist=${st.distKm}, toast "${hit.text}"`,
-      repro: 'open the copied /v2/s/<slug> in a fresh tab', evidence: [ctx.shot('share-open-v2')] };
+      repro: 'open the copied /s/<slug> in a fresh tab', evidence: [ctx.shot('share-open-v2')] };
   }, { retry: 0 });
 
   await ctx.check('share-create-open-classic', async () => {
     if (!ctx.state.share) throw new Error('needs share-create-open-post (run with --only share-create)');
     const st0 = ctx.state.routeState;
-    await classic.goto(base + '/s/' + ctx.state.share.slug, { boot: 'classic', timeout: 30000 });
+    await classic.goto(base + '/classic/s/' + ctx.state.share.slug, { boot: 'classic', timeout: 30000 });
     await classic.waitFor(`!!lastResult && !document.getElementById('result').classList.contains('d-none')`, 20000, 100);
     const st = await classic.eval(CLASSIC_STATE);
     await ctx.screenshot(classic, 'share-open-classic');
@@ -279,7 +296,7 @@ export default async function run(ctx) {
   }, { retry: 0 });
 
   await ctx.check('share-unknown-slug', async () => {
-    const p = await openV2(ctx, bA, { label: 'v2-badslug', url: base + '/v2/s/no-such-slug-r1-0904' });
+    const p = await openV2(ctx, bA, { label: 'v2-badslug', url: base + '/s/no-such-slug-r1-0904' });
     await p.sleep(1200);
     const st = await p.eval(V2_STATE);
     const ex = p.exceptions();
@@ -287,7 +304,7 @@ export default async function run(ctx) {
     if (!st.shareNull) throw new Error('CNS_DATA.shareState is not null for an unknown slug: ' + j(st.shareV));
     if (st.o !== 'EHLE' || st.d !== 'EDDF') throw new Error(`default route not applied: ${st.o} → ${st.d}`);
     if (ex.length) throw new Error('exceptions: ' + ex.map(e => e.text).join(' || '));
-    return { detail: `shareState=null, default route ${st.o} → ${st.d}, toasts=${j(st.toasts)} (the classic shows no notice either: index.html:6644 falls through to _applyDefaultFlight)`, repro: 'open /v2/s/no-such-slug' };
+    return { detail: `shareState=null, default route ${st.o} → ${st.d}, toasts=${j(st.toasts)} (the classic shows no notice either: index.html:6644 falls through to _applyDefaultFlight)`, repro: 'open /s/no-such-slug' };
   }, { retry: 0 });
 
   // =============================================================================================
@@ -310,7 +327,7 @@ export default async function run(ctx) {
     const tl = (await toasts(v2)).slice(t0); ctx.state.buildToasts = tl;
     await ctx.screenshot(v2, 'build-share-create');
     if (resp.status !== 200 || !body.slug) throw new Error(`POST /api/share → ${resp.status} ${j(body)}`);
-    if (!clip.includes('/v2/s/' + body.slug)) throw new Error(`clipboard "${clip}" is not the /v2/s/${body.slug} link`);
+    if (!clip.includes('/s/' + body.slug)) throw new Error(`clipboard "${clip}" is not the /s/${body.slug} link`);
     ctx.state.build = { slug: body.slug, url: clip };
     if (!tl.some(t => /Build link copied/.test(t.text))) throw new Error('no "Build link copied" toast — ' + j(tl));
     return { detail: `folder ${j(ctx.state.buildFolder)}; POST /api/share ${resp.status} slug=${body.slug}; clipboard ${clip}; toasts after click ${j(tl)}`, repro: 'v2: seed 2 flights, click #expBtn, click [data-exp=build]', evidence: [ctx.shot('build-share-create')] };
@@ -343,13 +360,13 @@ export default async function run(ctx) {
     if (!hit) diff.push(`no "Build restored: N routes" toast (toasts: ${j(st.toasts)})`);
     const ex = p.exceptions(); if (ex.length) diff.push('exceptions: ' + ex.map(e => e.text).join(' || '));
     if (diff.length) throw new Error(diff.join(' | '));
-    return { detail: `fresh profile (folder before restore ${folder0}) → folder ${st.folder}, mode ${st.mode}, #netCount ${st.netCount}, .ap rows ${st.apRows}, toast "${hit.text}", flights ${j(flights)}`, repro: 'open the copied /v2/s/<slug> build link in a fresh Chrome profile', evidence: [ctx.shot('build-share-open-v2')] };
+    return { detail: `fresh profile (folder before restore ${folder0}) → folder ${st.folder}, mode ${st.mode}, #netCount ${st.netCount}, .ap rows ${st.apRows}, toast "${hit.text}", flights ${j(flights)}`, repro: 'open the copied /s/<slug> build link in a fresh Chrome profile', evidence: [ctx.shot('build-share-open-v2')] };
   }, { retry: 0 });
 
   await ctx.check('build-share-open-classic', async () => {
     if (!ctx.state.build) throw new Error('needs build-share-create (run with --only build-share)');
     const bC = await ctx.browser();
-    const p = await openClassic(ctx, bC, { label: 'classic-build', url: base + '/s/' + ctx.state.build.slug, timeout: 40000 });
+    const p = await openClassic(ctx, bC, { label: 'classic-build', url: base + '/classic/s/' + ctx.state.build.slug, timeout: 40000 });
     await p.waitFor(`CNSDemand.loadFolder().length >= 2`, 25000, 150);
     await p.sleep(500);
     const st = await p.eval(CLASSIC_STATE);
@@ -381,7 +398,7 @@ export default async function run(ctx) {
       const out = await verify(st, p);
       const ex = p.exceptions(); if (ex.length) out.problems.push('exceptions: ' + ex.map(e => e.text).join(' || '));
       if (out.problems.length) throw new Error(out.problems.join(' | ') + (out.detail ? ' — ' + out.detail : ''));
-      return { detail: out.detail, repro: `open /v2#${hash} in a fresh tab`, evidence: [ctx.shot('deep-' + name)] };
+      return { detail: out.detail, repro: `open /#${hash} in a fresh tab`, evidence: [ctx.shot('deep-' + name)] };
     } finally { await closePage(ctx, p); }
   }, { retry: 0 });
 
@@ -469,7 +486,7 @@ export default async function run(ctx) {
     await ctx.screenshot(p, 'welcome-reload');
     if (st.flag !== 'true') throw new Error('flag lost across the reload: ' + j(st));
     if (st.welcome || st.modal) throw new Error('welcome dialog shown again despite cns_welcome_hide=true: ' + j(st));
-    return { detail: `after reload (seed not touching the flag): flag=${st.flag} welcome=${st.welcome} modal=${st.modal}`, repro: 'reload /v2 after ticking "Don\'t show this again"', evidence: [ctx.shot('welcome-reload')] };
+    return { detail: `after reload (seed not touching the flag): flag=${st.flag} welcome=${st.welcome} modal=${st.modal}`, repro: 'reload / after ticking "Don\'t show this again"', evidence: [ctx.shot('welcome-reload')] };
   }, { retry: 0 });
 
   await ctx.check('welcome-flag-classic', async () => {
@@ -479,7 +496,7 @@ export default async function run(ctx) {
     const on = await c.eval(CLASSIC_STATE);
     await ctx.screenshot(c, 'welcome-classic-hidden');
     // converse: remove the flag → the classic's #welcomeModal shows (proves it reads the SAME key)
-    await c.goto(base + '/?desktop=1', { seedLocalStorage: { cns_welcome_hide: null }, boot: 'classic' });
+    await c.goto(base + '/classic', { seedLocalStorage: { cns_welcome_hide: null }, boot: 'classic' });
     let shows = true; try { await c.waitFor(`!!document.querySelector('#welcomeModal.show')`, 3000, 50); } catch (e) { shows = false; }
     const off = await c.eval(CLASSIC_STATE);
     await ctx.screenshot(c, 'welcome-classic-shows');
@@ -488,7 +505,7 @@ export default async function run(ctx) {
     if (on.welcome || !on.dontShow) pr.push(`flag true: #welcomeModal.show=${on.welcome} #welcomeDontShow.checked=${on.dontShow}`);
     if (!shows || off.dontShow) pr.push(`flag removed: #welcomeModal.show=${shows} #welcomeDontShow.checked=${off.dontShow}`);
     if (pr.length) throw new Error(pr.join(' | '));
-    return { detail: `flag 'true' → classic modal hidden, "Don't show" checked; flag removed → modal shown within 3 s`, repro: 'classic /?desktop=1 with and without localStorage.cns_welcome_hide', evidence: [ctx.shot('welcome-classic-hidden'), ctx.shot('welcome-classic-shows')] };
+    return { detail: `flag 'true' → classic modal hidden, "Don't show" checked; flag removed → modal shown within 3 s`, repro: 'classic /classic with and without localStorage.cns_welcome_hide', evidence: [ctx.shot('welcome-classic-hidden'), ctx.shot('welcome-classic-shows')] };
   }, { retry: 0 });
 
   await ctx.check('welcome-flag-hash-suppressed', async () => {
@@ -506,7 +523,7 @@ export default async function run(ctx) {
   await ctx.check('boot-failure-airports-blocked', async () => {
     const bE = await ctx.browser(); const p = await bE.newPage('v2-bootfail'); await installToastRecorder(p); ctx.pages.push(p); ctx.state.bootFailPage = p;
     await p.send('Fetch.enable', { patterns: [...BLOCK_PATTERNS, '*/api/airports'].map(urlPattern => ({ urlPattern, requestStage: 'Request' })) });
-    await p.goto(base + '/v2', { boot: null, timeout: 20000 });
+    await p.goto(base + '/', { boot: null, timeout: 20000 });
     await p.sleep(4000);
     const st = await p.eval(`({ railChildren: document.querySelector('#railBody').children.length, railText: document.querySelector('#railBody').textContent.trim().slice(0, 200), footText: document.querySelector('#railFoot').textContent.trim().slice(0, 100),
       toastShown: document.querySelector('#toast').classList.contains('show'), toastText: document.querySelector('#toast').textContent.trim(), toasts: (window.__toasts || []).map(t => t.text), airports: window.CNSUI ? CNSUI.airports().length : -1, map: !!(window.CNSUI && CNSUI.map && CNSUI.map.map) })`);
@@ -516,7 +533,7 @@ export default async function run(ctx) {
     if (!blocked.length) throw new Error('control failed: /api/airports was not blocked (blocked=' + j(p.blocked.slice(-5)) + ')');
     const feedback = (st.railChildren > 0 && st.railText.length > 0) || st.toasts.length > 0 || st.toastShown;
     if (!feedback) throw new Error(`rail blank 4 s after /api/airports failed (railChildren=${st.railChildren}, toasts=${j(st.toasts)}, airports=${st.airports}, map=${st.map}); exceptions: ${ex.map(e => e.text).join(' || ') || 'none'} — app.js boot() has no try/catch`);
-    return { detail: `blocked ${blocked[0]}; rail "${st.railText}" (${st.railChildren} children); toasts ${j(st.toasts)}; exceptions ${ex.length}`, repro: 'CDP Fetch: fail */api/airports with BlockedByClient, open /v2, wait 4 s', evidence: [ctx.shot('boot-failure')] };
+    return { detail: `blocked ${blocked[0]}; rail "${st.railText}" (${st.railChildren} children); toasts ${j(st.toasts)}; exceptions ${ex.length}`, repro: 'CDP Fetch: fail */api/airports with BlockedByClient, open /, wait 4 s', evidence: [ctx.shot('boot-failure')] };
   }, { retry: 0 });
 
   // =============================================================================================

@@ -21,7 +21,7 @@ const t0 = Date.now();
 let health; try { health = await fetch(base + '/healthz').then(r => r.status); } catch (e) { health = 'down: ' + e.message; }
 if (health !== 200) { console.error(`server at ${base} is not healthy (${health}) — bash tests/ui/server.sh start`); process.exit(2); }
 let catalog = { planes: null, ids: [] };
-try { const h = await fetch(base + '/v2').then(r => r.text()); const i = h.indexOf('planes: ') + 8, j = h.indexOf('\n  chargers:'); const pl = JSON.parse(h.slice(i, j).trim().replace(/,$/, '')); catalog = { planes: pl.length, ids: pl.map(p => p.id) }; } catch (e) { console.error('catalog parse failed: ' + e.message); }
+try { const h = await fetch(base + '/').then(r => r.text()); const i = h.indexOf('planes: ') + 8, j = h.indexOf('\n  chargers:'); const pl = JSON.parse(h.slice(i, j).trim().replace(/,$/, '')); catalog = { planes: pl.length, ids: pl.map(p => p.id) }; } catch (e) { console.error('catalog parse failed: ' + e.message); }
 
 const mod = await import(pathToFileURL(file).href);
 const ctx = makeCtx({ component, module: mod.module || '', base, only });

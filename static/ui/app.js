@@ -23,7 +23,7 @@ window.CNSUI = (function () {
   const PROTO = hasDoc && typeof location !== 'undefined' && /[?&]proto(=|&|$)/.test(location.search);
   if (PROTO && document.body) {
     document.body.classList.add('proto');
-    const tag = document.querySelector('.v2tag'); if (tag) { tag.textContent = 'Prototype'; tag.href = location.pathname + location.hash; tag.title = 'Back to the current v2'; }
+    const tag = document.createElement('a'); tag.className = 'v2tag'; tag.textContent = 'Prototype'; tag.href = location.pathname + location.hash; tag.title = 'Back to the current version'; document.querySelector('.brand').append(tag);
   }
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
@@ -258,6 +258,7 @@ window.CNSUI = (function () {
     if (window.CNSSettings && CNSSettings.subscribe) CNSSettings.subscribe(() => { if (CNSUI.planner) CNSUI.planner.replan(); if (S.result) CNSUI.plan.resimulate(); render(); CNSUI.map.drawRoute(false); if (CNSUI.network) CNSUI.network.recomputeAllDebounced(); });
     if (CNSUI.tour) CNSUI.tour.maybeWelcome(); if (CNSUI.settings) CNSUI.settings.badge();
     if (D.shareState) { try { await CNSUI.share.applyState(D.shareState); } catch (e) { console.warn('[v2] share restore failed', e); toast('This share link could not be opened'); } }
+    else await CNSUI.share.openHashLink();
     // deep links kept from the prototype: #result #multi #network (+ :ICAO isolation later)
     const [h, focusAp, view] = location.hash.replace('#', '').split(':');
     if (h === 'multi') { S.dest = AP_BY_ID['EDDM'] || S.dest; S.stops = [AP_BY_ID['EDDF']].filter(Boolean); await CNSUI.plan.simulate(); }

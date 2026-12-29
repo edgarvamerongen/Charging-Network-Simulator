@@ -1,9 +1,8 @@
 /* CNS v2 — ui/share.js: route share links (CNSShare schema 1), build links (CNSBuildShare), the
    custom-charger dialog. State is read from S instead of the classic's form ids; the blob format
-   and the /api/share endpoint are the classic's, so links open in either shell. */
+   and the /api/share endpoint are the classic's, so its old links still open. */
 (function () {
   const UI = window.CNSUI, S = UI.S, $ = UI.$, esc = UI.esc;
-  const v2Url = url => String(url || '').replace(/\/s\//, '/v2/s/');
   function currentState() {
     const st = { v: (window.CNSShare && CNSShare.SCHEMA) || 1, a: S.planeId || '', o: S.origin ? S.origin.ident : '', d: S.dest ? S.dest.ident : '',
       s: S.stops.filter(Boolean).map(a => a.ident), t: S.trip, f: { n: +S.freq || 1, u: S.per || 'day' }, c: S.chargerId || '', w: true };
@@ -11,12 +10,12 @@
     return st;
   }
   async function copyRouteLink() {
-    let url; try { url = v2Url(await CNSShare.createShortLink(currentState())); } catch (e) { UI.toast('Share link failed. Check the connection and try again.'); return; }
+    let url; try { url = await CNSShare.createShortLink(currentState()); } catch (e) { UI.toast('Share link failed. Check the connection and try again.'); return; }
     try { await navigator.clipboard.writeText(url); UI.toast('Link copied'); } catch (e) { window.prompt('Copy this shareable link:', url); }
   }
   async function copyBuildLink() {
     if (!window.CNSBuildShare) return;
-    try { await CNSBuildShare.copyBuildLink({ createShortLink: async st => v2Url(await CNSShare.createShortLink(st)), writeText: async t => { await navigator.clipboard.writeText(t); }   /* CNSBuildShare shows its own .cns-share-toast; a second toast here would double up */ }); }
+    try { await CNSBuildShare.copyBuildLink({ createShortLink: st => CNSShare.createShortLink(st), writeText: async t => { await navigator.clipboard.writeText(t); }   /* CNSBuildShare shows its own .cns-share-toast; a second toast here would double up */ }); }
     catch (e) { UI.toast('Build link failed: ' + e.message); }
   }
   async function applyState(st) {
@@ -26,12 +25,17 @@
     const by = UI.byId();
     if (st.a && UI.PLANES.find(p => p.id === st.a)) S.planeId = st.a;
     if (st.c && UI.CHARGERS.find(c => c.id === st.c)) S.chargerId = st.c;
-    if (st.o && by[st.o]) S.origin = by[st.o]; if (st.d && by[st.d]) S.dest = by[st.d];
+    if (st.o && by[st.o]) S.origin = by[st.o]; S.dest = by[st.d] || null;   // an embed's range card names only a departure
     S.stops = (st.s || []).map(id => by[id]).filter(Boolean);
     S.trip = ({ oneway: 'one-way', 'one-way': 'one-way', retour: 'retour', circular: 'circular', training: 'training' })[st.t] || 'one-way';
     if (st.f) { S.freq = Math.max(1, +st.f.n || 1); S.per = st.f.u === 'week' ? 'week' : 'day'; }
     if (st.ms && window.CNSSettings && CNSSettings.save) { try { CNSSettings.save(st.ms); } catch (e) { console.warn('[v2] share settings not applied', e); } }
-    UI.plan.onFormChange(true); await UI.plan.simulate(); UI.toast('Shared route opened'); return true;
+    UI.plan.onFormChange(true); if (S.dest || S.trip === 'training') await UI.plan.simulate(); UI.toast('Shared route opened'); return true;
+  }
+  // Links that carry the state in the hash (#r=...): every /embed card clicks through to one.
+  async function openHashLink() {
+    const blob = new URLSearchParams(location.hash.slice(1)).get('r'); if (!blob) return;
+    try { await applyState(CNSShare.decode(blob)); } catch (e) { console.warn('[v2] hash link unreadable', e); UI.toast('This share link could not be opened'); }
   }
   // ---- custom chargers ----
   const MAX = 5;
@@ -54,5 +58,5 @@
       catch (ex) { err.textContent = ex.message || 'Could not add the charger.'; err.hidden = false; } return; }
     if (t.dataset.act === 'ccRemove') { try { await CNSChargers.remove(t.dataset.id); const i = UI.CHARGERS.findIndex(x => x.id === t.dataset.id); if (i >= 0) UI.CHARGERS.splice(i, 1); UI.rebuildIndexes(); if (S.chargerId === t.dataset.id) S.chargerId = UI.CHARGERS[0].id; chargerModal(); UI.plan.onFormChange(false); } catch (ex) { UI.toast('Could not remove: ' + ex.message); } }
   });
-  UI.share = { copyRouteLink, copyBuildLink, applyState };
+  UI.share = { copyRouteLink, copyBuildLink, applyState, openHashLink };
 })();

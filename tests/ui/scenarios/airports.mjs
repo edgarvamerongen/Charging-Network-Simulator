@@ -110,7 +110,7 @@ export default async function run(ctx) {
     if (st.stops !== 0 || st.trip !== 'one-way') bad.push(`stops ${st.stops} trip ${st.trip}`);
     await ctx.screenshot(v2, 'defaults');
     if (bad.length) throw new Error(bad.join('; '));
-    return { detail: `v2 ${st.o} → ${st.d} ("${st.origin.value}" / "${st.dest.value}"), classic fields "${cl.oName}"/"${cl.dName}" (selected ${cl.o}/${cl.d})`, repro: 'open /v2, read CNSUI.S.origin/dest + the [data-ac] inputs', evidence: [ctx.shot('defaults')] };
+    return { detail: `v2 ${st.o} → ${st.d} ("${st.origin.value}" / "${st.dest.value}"), classic fields "${cl.oName}"/"${cl.dName}" (selected ${cl.o}/${cl.d})`, repro: 'open /, read CNSUI.S.origin/dest + the [data-ac] inputs', evidence: [ctx.shot('defaults')] };
   }, R);
 
   // ---- type-keeps-focus: key-by-key typing over the destination -------------------------------
