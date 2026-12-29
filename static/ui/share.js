@@ -29,8 +29,10 @@
     if (JSON.stringify(CNSSettings.loadAll()) === JSON.stringify(own)) { UI.toast(text); return; }
     UI.toast(changed, { label: 'Undo', run: () => { CNSSettings.save(own, true); UI.toast('Your own settings are back'); } });
   }
-  /** The aircraft of a link, also under the id it had before the catalogue moved (beta_plane is beta_alia now). */
-  const planeOf = id => { const now = UI.resolvePlaneId(id); return (now && UI.PLANES.find(p => p.id === now)) || null; };
+  /** The aircraft of a link, also under the id it had before the catalogue moved in July 2026 (beta_plane is beta_alia now).
+      The two Microliners are named here: in those links "vaeridion" is the one with 9 seats, while the scenarios use it for the other. */
+  const WAS = { vaeridion: 'vaeridion_microliner_9_seats', vaeridion_light: 'vaeridion_microliner' }, row = id => UI.PLANES.find(p => p.id === id) || null;
+  const planeOf = id => row(id) || row(WAS[id]) || row(UI.resolvePlaneId(id));
   async function applyState(st) {
     if (!st) return false;
     const own = CNSSettings.loadAll(), withLink = 'Opened with the settings of this link';

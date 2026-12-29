@@ -61,3 +61,9 @@ test('a route link for an aircraft that is gone says so', async () => {
   const { S, U, log } = shell(); await U.share.applyState({ ...ROUTE, a: 'gone_plane' }); assert.equal(U.S.planeId, 'beta_plane'); const said = `The aircraft of this link is not in the catalogue any more. Shown with the ${PLANES.beta_plane.name}`;
   assert.equal(log.toasts.at(-1).t, said); S.CNSSettings.save(WINTER); await U.share.applyState({ ...ROUTE, a: 'gone_plane' }); assert.equal(log.toasts.at(-1).t, said + '. Opened with the settings of this link');
 });
+test('the two Microliners of an old link are the ones they were: "vaeridion" had 9 seats, "vaeridion_light" 4', async () => {
+  for (const [was, now] of [['vaeridion', 'vaeridion_microliner_9_seats'], ['vaeridion_light', 'vaeridion_microliner'], ['vaeridion_microliner', 'vaeridion_microliner']]) {
+    const { U } = shell(), like = id => ({ ...PLANES.beta_plane, id }); U.PLANES = [like('beta_plane'), like('vaeridion_microliner'), like('vaeridion_microliner_9_seats')]; U.resolvePlaneId = () => 'beta_plane';
+    await U.share.applyState({ ...ROUTE, a: was }); assert.equal(U.S.planeId, now, was);
+  }
+});
