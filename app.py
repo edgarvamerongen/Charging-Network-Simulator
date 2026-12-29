@@ -421,7 +421,7 @@ def index():
         override = False
     if not override and _MOBILE_UA_RE.search(request.headers.get('User-Agent', '')):
         return redirect('/m/')
-    resp = make_response(render_template('index.html', planes=simulator.planes, chargers=simulator.chargers, asset_version=ASSET_VERSION))
+    resp = make_response(render_template('desktop.html', planes=simulator.planes, chargers=simulator.chargers, asset_version=ASSET_VERSION))
     if request.args.get('desktop') == '1':
         resp.set_cookie('cns_force_desktop', '1', max_age=60*60*24*365, samesite='Lax')
     elif clear:
@@ -429,35 +429,40 @@ def index():
     return resp
 
 
+# The new shell was reviewed at /v2 before it took over `/`; its bookmarks and
+# share links keep working. The browser carries the #hash across the redirect.
 @app.route('/v2')
 def index_v2():
-    """The v2 desktop shell (V2_SHELL_DESIGN.md). Same context as `/`, no
-    mobile redirect — it is desktop-only until it replaces `/`."""
-    return render_template('desktop.html', planes=simulator.planes,
-                           chargers=simulator.chargers, asset_version=ASSET_VERSION)
+    qs = request.query_string.decode()
+    return redirect(url_for('index') + ('?' + qs if qs else ''))
 
 
 @app.route('/v2/s/<slug>')
 def share_open_v2(slug):
-    """Open a shared route or build in the v2 shell (same blob store as /s/<slug>)."""
+    return redirect(url_for('share_open', slug=slug))
+
+
+@app.route('/s/<slug>')
+def share_open(slug):
+    """Open a shared route or build: serve the planner with the saved state
+    injected so the front-end restores it (the address bar stays /s/<slug>).
+    Unknown slug → the planner boots normally (no injection).
+    Desktop template only; mobile share handling is a follow-up."""
     state = shares.load_state(slug)
     return make_response(render_template(
         'desktop.html', planes=simulator.planes, chargers=simulator.chargers,
         asset_version=ASSET_VERSION, share_state=state,
     ))
 
-@app.route('/s/<slug>')
-def share_open(slug):
-    """Open a shared route: serve the planner with the saved state injected so
-    the front-end restores it (the address bar stays /s/<slug>). Unknown slug →
-    the planner boots normally (no injection) and the UI shows a notice.
-    Desktop template only; mobile share handling is a follow-up."""
-    state = shares.load_state(slug)
-    return make_response(render_template(
-        'index.html',
-        planes=simulator.planes, chargers=simulator.chargers,
-        asset_version=ASSET_VERSION, share_state=state,
-    ))
+
+# The classic shell, for the tests/ui harness only (its parity checks drive it
+# as the reference). Off unless CNS_CLASSIC=1; goes when those checks go.
+if os.environ.get('CNS_CLASSIC') == '1':
+    @app.route('/classic')
+    @app.route('/classic/s/<slug>')
+    def index_classic(slug=None):
+        return render_template('index.html', planes=simulator.planes, chargers=simulator.chargers,
+                               asset_version=ASSET_VERSION, share_state=shares.load_state(slug) if slug else None)
 
 
 # The embed's timeline mode: the electric-aviation vision as year stops.

@@ -191,7 +191,7 @@ export default async function run(ctx) {
 
   await ctx.check('drag-reload-persists', async () => {
     if (!dragged) throw new Error('blocked: drag-reschedule-persists did not run/pass');
-    await v2.goto(ctx.base + '/v2', { boot: 'v2' }); await install(v2);
+    await v2.goto(ctx.base + '/', { boot: 'v2' }); await install(v2);
     const sched = await v2.eval(`JSON.parse(localStorage.getItem('cns_schedule') || '{}')`);
     const stored = (sched[dragged.tripId] || [])[dragged.k];
     await prepared(v2);
@@ -202,7 +202,7 @@ export default async function run(ctx) {
     if (!after) pr.push(`block ${dragged.key} not found after reload`);
     else { if (Math.abs(after.left - dragged.left1) > 0.05) pr.push(`block left ${after.left.toFixed(2)}% ≠ ${dragged.left1.toFixed(2)}% before the reload`); if (after.takeoff !== dragged.takeoff1) pr.push(`data-takeoff ${after.takeoff} ≠ ${dragged.takeoff1} before the reload`); }
     if (pr.length) throw new Error(pr.join('; '));
-    return { detail: `reload → cns_schedule[${dragged.tripId}][${dragged.k}] = ${stored}; block ${dragged.key} left ${after.left.toFixed(2)}% takeoff ${after.takeoff} (same as before the reload)`, repro: 'after the drag: goto /v2 again, Network mode, open the drawer, find .blk[data-drag=key]', evidence: [ctx.shot('drag-reload')] };
+    return { detail: `reload → cns_schedule[${dragged.tripId}][${dragged.k}] = ${stored}; block ${dragged.key} left ${after.left.toFixed(2)}% takeoff ${after.takeoff} (same as before the reload)`, repro: 'after the drag: goto / again, Network mode, open the drawer, find .blk[data-drag=key]', evidence: [ctx.shot('drag-reload')] };
   }, { retry: 0 });
 
   const classic = await ctx.classicPage(v2.browser);
@@ -225,7 +225,7 @@ export default async function run(ctx) {
     ctx.state.summaries = { v2: a, classic: c, rows };
     const detail = `summary per airport v2 ${j(a)} classic ${j(c)}; v2 rail ${j(rows)}; classic folder ${cl.folder} cards ${j(cl.summaries)}`;
     if (pr.length) throw new Error(pr.join('; ') + ' — ' + detail);
-    return { detail, repro: 'after the drag: open /?desktop=1 in the same profile, compare CNSScheduler.summary(id) in both tabs', evidence: [ctx.shot('drag-classic-parity.classic')] };
+    return { detail, repro: 'after the drag: open /classic in the same profile, compare CNSScheduler.summary(id) in both tabs', evidence: [ctx.shot('drag-classic-parity.classic')] };
   }, { retry: 0 });
 
   // ---- the rail's "ends H:MM" must print the same clock as the classic card's "last ends HH:MM" ------------------
@@ -397,7 +397,7 @@ export default async function run(ctx) {
     if (!(new RegExp(`^${st.lanes} aircraft ·`)).test(dr.sub)) pr.push(`#drawerSub "${dr.sub}"`);
     const detail = `#network::fleet → mode ${dr.mode}, drawer open ${dr.open} (${dr.height}px), aircraft rows ${dr.subRows} = lanes ${st.lanes} ${j(st.laneKeys)}, folder ${st.folder}, sub "${dr.sub}"`;
     if (pr.length) throw new Error(pr.join('; ') + ' — ' + detail);
-    return { detail, repro: 'seeded profile: open /v2#network::fleet in a second tab', evidence: [ctx.shot('network-fleet-deep-link')] };
+    return { detail, repro: 'seeded profile: open /#network::fleet in a second tab', evidence: [ctx.shot('network-fleet-deep-link')] };
   });
 
   // ---- #hub::fleet deep link (own Chrome: loadScenario wipes the folder of its profile) ------------------------
@@ -416,7 +416,7 @@ export default async function run(ctx) {
     if (st.folder !== hub.routes) { const msg = `hub scenario loaded ${st.folder}/${hub.routes} routes (scenario plane ids ${j(hub.planes)}; not in the production catalog: ${j(missing)}) — the shell component's deep-links-hub defect, so the fleet view here is ${st.lanes ? 'partial' : 'EMPTY'}`; if (st.lanes === 0) { ctx.blockedBy.push('hub-fleet-deep-link: ' + msg); pr.push(msg); } else pr.push(msg); }
     const detail = `#hub::fleet → mode ${dr.mode}, drawer open ${dr.open} (${dr.height}px), aircraft rows ${dr.subRows} = lanes ${st.lanes} ${j(st.laneKeys)}, folder ${st.folder}/${hub.routes}, empty-state ${dr.empty}, sub "${dr.sub}", toasts ${j(dr.toasts)}`;
     if (pr.length) throw new Error(pr.join('; ') + ' — ' + detail);
-    return { detail, repro: 'open /v2#hub::fleet in a fresh profile', evidence: [ctx.shot('hub-fleet')] };
+    return { detail, repro: 'open /#hub::fleet in a fresh profile', evidence: [ctx.shot('hub-fleet')] };
   }, { retry: 0 });
 
   await ctx.check('no-exceptions', async () => {

@@ -456,7 +456,7 @@ export default async function run(ctx) {
     if (a.base !== 'sat' || a.shown !== 'sat') probs.push(`after click: S.base ${a.base}, basemap layer shown ${a.shown}`);
     if (a.imgs < 1) probs.push('no World_Imagery tile requested after choosing satellite');
     // the stored token may be either shell's name for the same basemap — v2 writes the classic's
-    // vocabulary on this shared key (satellite/voyager) so a choice carries between /v2 and /, and
+    // vocabulary on this shared key (satellite/voyager) so a choice carries between / and /classic, and
     // translates it back on load; what matters is that the reload below restores satellite.
     if (o.basemap !== 'sat' && o.basemap !== 'satellite') probs.push('cns_map_options.basemap = ' + o.basemap);
     if (b.base !== 'sat' || b.shown !== 'sat' || b.on !== 'sat') probs.push(`after reload: S.base ${b.base}, layer shown ${b.shown}, .on ${b.on} (World_Imagery requests ${b.imgs})`);

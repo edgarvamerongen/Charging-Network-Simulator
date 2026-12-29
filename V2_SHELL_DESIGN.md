@@ -1,6 +1,8 @@
 # CNS v2 shell — design spec
 
-Status: approved direction (Edgar, 2026-09-03: "build the /v2"). Repo-root file
+Status: swapped (Edgar, 2026-12-29): `/` serves this shell, `/v2` redirects; the
+classic template stays only for the `tests/ui` parity checks (`CNS_CLASSIC=1`).
+Approved direction (Edgar, 2026-09-03: "build the /v2"). Repo-root file
 because `docs/` is gitignored. Companion plan: `V2_SHELL_PLAN.md`.
 
 ## 1. Decision

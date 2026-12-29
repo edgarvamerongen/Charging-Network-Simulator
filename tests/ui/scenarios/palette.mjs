@@ -694,7 +694,7 @@ export default async function run(ctx) {
     return { detail: `"${it.label}" (${it.k}) on an empty network → toast "${s1.toast}", no modal; with 1 flight → modal "${s2.modalTitle}" with ${s2.rpRadios} airport radio(s); Escape closes`, repro: 'v2: empty folder, ⌘K advisory → Enter; seed a flight, again', evidence: [ctx.shot('actions-report-pick')] };
   });
 
-  // "Share this route" → POST /api/share (content-addressed, append-only) → a /v2/s/<slug> link on the clipboard that both shells serve.
+  // "Share this route" → POST /api/share (content-addressed, append-only) → a /s/<slug> link on the clipboard that both shells serve.
   await check('actions-share-route', async () => {
     await v2.eval(`(function(){ CNSUI.setMode('plan'); CNSUI.plan.resetForm(); const by = CNSUI.byId(); CNSUI.S.origin = by.EHLE; CNSUI.S.dest = by.EDDF; CNSUI.plan.onFormChange(false); return true; })()`);   // reset empties the route; share needs one
     const since = v2.responses.length; const clip0 = (await v2s(v2)).clipN;
@@ -703,15 +703,15 @@ export default async function run(ctx) {
     const resp = await v2.waitForResponse('/api/share', { since, timeout: 10000, method: 'POST' });
     await v2.waitFor(`__cns.clip.length > ${clip0}`, 5000, 50); await v2.sleep(100);
     const s = await v2s(v2);
-    const m = String(s.clip || '').match(/^(http:\/\/127\.0\.0\.1:\d+)\/v2\/s\/([\w-]+)$/);
+    const m = String(s.clip || '').match(/^(http:\/\/127\.0\.0\.1:\d+)\/s\/([\w-]+)$/);
     if (resp.status >= 300) throw new Error(`POST /api/share → ${resp.status}`);
-    if (!m) throw new Error(`clipboard "${s.clip}" is not a 127.0.0.1 /v2/s/<slug> link (toast "${s.toast}")`);
-    const v2Get = await fetch(`${ctx.base}/v2/s/${m[2]}`); const v2Html = await v2Get.text();
-    const cGet = await fetch(`${ctx.base}/s/${m[2]}`);
+    if (!m) throw new Error(`clipboard "${s.clip}" is not a 127.0.0.1 /s/<slug> link (toast "${s.toast}")`);
+    const v2Get = await fetch(`${ctx.base}/s/${m[2]}`); const v2Html = await v2Get.text();
+    const cGet = await fetch(`${ctx.base}/classic/s/${m[2]}`);
     const hasState = /shareState:\s*\{[^\n]*"o":\s*"EHLE"/.test(v2Html);
-    if (v2Get.status !== 200 || !hasState) throw new Error(`GET /v2/s/${m[2]} → ${v2Get.status}, shareState with o=EHLE embedded: ${hasState}`);
-    if (cGet.status !== 200) throw new Error(`classic GET /s/${m[2]} → ${cGet.status}`);
-    return { detail: `"${it.label}" (${it.k}) → POST /api/share ${resp.status}; clipboard ${s.clip}; toast "${s.toast}"; GET /v2/s/${m[2]} → ${v2Get.status} (shareState o=EHLE embedded); classic GET /s/${m[2]} → ${cGet.status}`, repro: 'v2: ⌘K "share this" → Enter; __cns.clip.at(-1); fetch the link' };
+    if (v2Get.status !== 200 || !hasState) throw new Error(`GET /s/${m[2]} → ${v2Get.status}, shareState with o=EHLE embedded: ${hasState}`);
+    if (cGet.status !== 200) throw new Error(`classic GET /classic/s/${m[2]} → ${cGet.status}`);
+    return { detail: `"${it.label}" (${it.k}) → POST /api/share ${resp.status}; clipboard ${s.clip}; toast "${s.toast}"; GET /s/${m[2]} → ${v2Get.status} (shareState o=EHLE embedded); classic GET /classic/s/${m[2]} → ${cGet.status}`, repro: 'v2: ⌘K "share this" → Enter; __cns.clip.at(-1); fetch the link' };
   });
 
   // XLSX on an empty network: the engine alerts (stubbed) instead of throwing.
@@ -728,15 +728,6 @@ export default async function run(ctx) {
     if (ex.length) throw new Error('exception: ' + ex.map(e => e.text).join(' || '));
     if (posted.length) throw new Error('an export request went out on an empty network: ' + j(posted));
     return { detail: `"${it.label}" (${it.k}) on an empty network → alert "${s.alerts.at(-1)}", no request, no exception`, repro: 'v2: empty folder, ⌘K xlsx → Enter → __cns.alerts' };
-  });
-
-  // The classic hand-off is offered (never run here — it navigates away).
-  await check('actions-open-classic-offered', async () => {
-    const st = await query(v2, 'classic'); await closePal(v2);
-    const it = st.items.find(x => x.label === 'Open the classic version');
-    if (!it) throw new Error('no "Open the classic version" — ' + labelsOf(st));
-    const href = await v2.eval(`(document.querySelector('.v2tag') || {}).getAttribute ? document.querySelector('.v2tag').getAttribute('href') : null`);
-    return { detail: `"${it.label}" offered at #${it.i} (not run); topbar .v2tag href=${href}`, repro: 'v2: ⌘K classic → read the list → Escape' };
   });
 
   // Selecting an aircraft that only carries image_url (13 of 18 on production) must not request /pics/ (classic _planeImg:

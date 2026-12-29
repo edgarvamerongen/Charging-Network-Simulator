@@ -42,7 +42,7 @@ class CartoKeyTestCase(unittest.TestCase):
     # ---- default: no key configured -------------------------------------
     def test_planner_is_keyless_when_unset(self):
         html = self._html('/')
-        self.assertIn(VOYAGER, html, 'Voyager tile URL missing entirely')
+        self.assertIn('cartoKeyQs: ""', html)
         self.assertNotIn('?key=', html, 'no key configured, yet a key query slipped in')
 
     def test_embed_is_keyless_when_unset(self):
@@ -51,14 +51,16 @@ class CartoKeyTestCase(unittest.TestCase):
         self.assertNotIn('?key=', html)
 
     # ---- key configured --------------------------------------------------
-    def test_planner_appends_the_key_to_every_voyager_layer(self):
+    def test_planner_injects_the_key_for_its_voyager_layers(self):
         cns_app.CARTO_KEY = TEST_KEY
         html = self._html('/')
-        # One shared const feeds both the basemap switcher and the folder map,
-        # so assert the const AND that no bare Voyager URL is left behind.
-        self.assertIn(f'"?key={TEST_KEY}"', html, 'carto_key_qs not injected')
-        self.assertEqual(html.count(VOYAGER + "' + CARTO_KEY_QS"), 2,
-                         'both Voyager layers should read the injected key')
+        self.assertIn(f'cartoKeyQs: "?key={TEST_KEY}"', html, 'carto_key_qs not injected')
+        # The street basemap (map.js) and the replay map (network.js) both read it.
+        for name in ('map.js', 'network.js'):
+            with open(os.path.join(cns_app.app.static_folder, 'ui', name), encoding='utf-8') as f:
+                js = f.read()
+            self.assertIn('basemaps.cartocdn.com/rastertiles/voyager', js)
+            self.assertIn('UI.D.cartoKeyQs', js)
 
     def test_embed_appends_the_key(self):
         cns_app.CARTO_KEY = TEST_KEY

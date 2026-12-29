@@ -14,7 +14,7 @@ on its own branch, sharing the same `.git` history.
 
 | role | directory | branch | owns |
 |------|-----------|--------|------|
-| **desktop / backend** | main project dir | `main` (trunk) | `sim.py`, `app.py`, `static/scheduler.js`, `static/report.js`, `static/settings.js`, `static/tour.js`, desktop `templates/index.html`, PDF report, `tests/` |
+| **desktop / backend** | main project dir | `main` (trunk) | `sim.py`, `app.py`, `static/scheduler.js`, `static/report.js`, `static/settings.js`, `static/ui/*`, desktop `templates/desktop.html`, `static/desktop.css`, PDF report, `tests/` |
 | **mobile** | `../cns-mobile` | `mobile` | `/m/` route, `templates/index_mobile.html`, `static/mobile.js`, `static/mobile.css` |
 
 ```bash
@@ -56,6 +56,13 @@ subagents over many human-driven sessions.
   have no venv). The Python layer needs `pip install -r requirements-dev.txt` once
   (pandas, used only by the offline CSV regeneration scripts and `tests/test_alternates.py`).
 
+## Desktop shell
+
+`/` and `/s/<slug>` serve `templates/desktop.html` (the former `/v2`, which now
+redirects). The classic `templates/index.html` is no longer served: only the
+`tests/ui` harness reaches it, at `/classic` with `CNS_CLASSIC=1`, as the reference
+of its parity checks. Don't add features there. Phones still get `/m/`.
+
 ## Data
 
 - `data/` is gitignored. `chargers.json` is a tracked catalog; `planes.json`
@@ -78,15 +85,11 @@ subagents over many human-driven sessions.
 
 ## Guided tour
 
-The onboarding tour lives in `static/tour.js` (Driver.js). Step content +
-side-effects are the `_steps()` array; tour CSS is in `templates/index.html`
-(`.cns-tour-*`, `.tour-lead-*`). Each step anchors to a DOM selector, so app
+The onboarding tour lives in `static/ui/tour.js` (Driver.js). Step content +
+side-effects are the steps array; tour CSS is in `static/desktop.css`. Each step anchors to a DOM selector, so app
 markup changes can silently break it.
 
-- **Step order follows the Create-a-route form, top to bottom.** The demo seeds
-  Lelystad → Frankfurt (Beta Alia); the final "Overview" step seeds real,
-  backend-routed flights out of Lelystad via `_seedNetworkFlights()`.
-- **Detect drift:** `CNSTour.check()` in the browser console lists every step's
+- **Detect drift:** `CNSUI.tour.check()` in the browser console lists every step's
   anchor + whether it resolves; the tour also console-warns (`[CNSTour] …`) at
   startup for any missing static anchor. (`#folder …` anchors only resolve
   mid-tour once the demand drawer renders — expected to read missing before then.)

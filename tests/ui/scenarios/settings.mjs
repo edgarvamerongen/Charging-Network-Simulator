@@ -10,7 +10,7 @@
      settings.js:11 renders 0–40 step 1 while the engine clamps 5–50, classic #rsSidStarSl is 5/50/5) · live-label ·
      slider-ranges (every slider at min + max against the engine accessors and the classic ranges — expected FAIL:
      SID/STAR 0 km and climb overhead 0 % both display a value the engine replaces by its default via `|| 10` /
-     `|| 0.10`) · tariff · reset · example-line · deep-link (/v2#settings) · badge-zero · no-exceptions.
+     `|| 0.10`) · tariff · reset · example-line · deep-link (/#settings) · badge-zero · no-exceptions.
 
    Every check re-establishes its own preconditions (result rail, open dialog) so --only <check> reproduces
    it alone; the dialog is opened through CNSUI.settings.open() wherever the check is not ABOUT the gear.
@@ -439,12 +439,12 @@ export default async function run(ctx) {
     await closeDialog();
     // harness gap: page.goto() to the SAME path + a hash is a same-document navigation (no Page.loadEventFired) — leave the page first
     await v2.send('Page.navigate', { url: 'about:blank' }); await v2.sleep(150);
-    await v2.goto(ctx.base + '/v2', { hash: 'settings', boot: 'v2' });
+    await v2.goto(ctx.base + '/', { hash: 'settings', boot: 'v2' });
     let opened = true; try { await v2.waitFor(`!document.querySelector('#modal').hidden && !!document.querySelector('#modalBox .ms')`, 5000, 50); } catch (e) { opened = false; }
     await v2.sleep(150); const st = await dlg(); await ctx.screenshot(v2, 'deep-link');
     await closeDialog();
-    if (!opened || !st.isMs || st.rows.length !== 10) throw new Error(`/v2#settings: dialog open=${st.open} ms=${st.isMs} rows=${st.rows.length}`);
-    return { detail: `/v2#settings boots with the Model settings dialog open (${st.rows.length} rows, badge "${st.badge.text}", focus on open ${j(st.active)})`, repro: 'v2: navigate to /v2#settings', evidence: [ctx.shot('deep-link')] };
+    if (!opened || !st.isMs || st.rows.length !== 10) throw new Error(`/#settings: dialog open=${st.open} ms=${st.isMs} rows=${st.rows.length}`);
+    return { detail: `/#settings boots with the Model settings dialog open (${st.rows.length} rows, badge "${st.badge.text}", focus on open ${j(st.active)})`, repro: 'v2: navigate to /#settings', evidence: [ctx.shot('deep-link')] };
   }, { retry: 0 });
 
   // ---- the chip counts changes from the defaults; all features off is a changed model ----------

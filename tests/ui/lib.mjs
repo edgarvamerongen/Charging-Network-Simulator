@@ -44,18 +44,18 @@ export function makeCtx({ component, module = '', base = DEFAULTS.base, only = n
       ctx.browsers.push(b); ctx.cleanup(() => b.close());
       return b;
     },
-    /** /v2 in a fresh headless Chrome (own profile) unless `browser` is given. */
+    /** The shell (/) in a fresh headless Chrome (own profile) unless `browser` is given. */
     async v2Page({ hash, seedLocalStorage, browser, timeout } = {}) {
       const b = browser || await ctx.browser();
       const p = await b.newPage(browser ? `v2-${b.pages.length}` : 'v2'); ctx.pages.push(p);
-      await p.goto(base + '/v2', { hash, seedLocalStorage, boot: 'v2', timeout });
+      await p.goto(base + '/', { hash, seedLocalStorage, boot: 'v2', timeout });
       return p;
     },
-    /** The classic shell (/?desktop=1) in a second tab of the SAME profile — the behavioural spec. */
+    /** The classic shell (/classic) in a second tab of the SAME profile — the behavioural spec. */
     async classicPage(browser, { seedLocalStorage, hash, timeout } = {}) {
       if (!browser) throw new Error('classicPage(browser): pass v2Page().browser');
       const p = await browser.newPage('classic'); ctx.pages.push(p);
-      await p.goto(base + '/?desktop=1', { hash, seedLocalStorage, boot: 'classic', timeout });
+      await p.goto(base + '/classic', { hash, seedLocalStorage, boot: 'classic', timeout });
       return p;
     },
     cleanup(fn) { ctx._cleanups.push(fn); },

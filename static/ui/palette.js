@@ -78,7 +78,6 @@
       ['Load scenario: Hub base', () => UI.network.loadScenario('hub')], ['Load scenario: Regional network', () => UI.network.loadScenario('regional')], ['Load scenario: Training school', () => UI.network.loadScenario('training')],
       S.filter ? ['Show all airports', () => { S.filter = ''; S.openAp = {}; UI.render(); UI.map.drawNet(); UI.map.fitNet(); }] : null,
       ['Open the demand timeline', () => { $('#drawer').classList.add('open'); UI.timeline.render(); }],
-      ['Open the classic version', () => { location.href = '/?desktop=1'; }],
       [UI.PROTO ? 'Leave the prototype' : 'Open the prototype: fixed panels, live result, charger sizing', () => { location.search = UI.PROTO ? '' : '?proto'; }],
     ].filter(Boolean);
   }

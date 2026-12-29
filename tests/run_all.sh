@@ -37,7 +37,7 @@ echo "=================================================================="
 
 echo
 echo "=================================================================="
-echo "NODE  (browser-global calc modules + /v2 shell helpers):"
+echo "NODE  (browser-global calc modules + shell helpers):"
 echo "=================================================================="
 node --test tests/js_*.test.mjs || rc=1
 
