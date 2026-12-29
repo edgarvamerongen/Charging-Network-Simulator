@@ -1,0 +1,146 @@
+{#- The public aircraft catalogue. Complete without JavaScript: static/catalog.js adds filters, sorting and the detail
+    view. Everything shown comes worded from catalog_page.py (the whitelist); add no catalog field here directly. -#}
+{%- macro photo(a, sizes, eager=false) -%}
+{%- if a.photo -%}
+<img src="/plane-images/card/{{ a.key }}-960.webp?v={{ a.photo.v }}" srcset="/plane-images/card/{{ a.key }}-480.webp?v={{ a.photo.v }} 480w, /plane-images/card/{{ a.key }}-960.webp?v={{ a.photo.v }} 960w" sizes="{{ sizes }}" width="{{ a.photo.w }}" height="{{ a.photo.h }}" alt="{{ a.maker }} {{ a.name }}"{% if not eager %} loading="lazy"{% endif %} decoding="async">
+{%- else -%}
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 13.5 3 11l1-2 6 1 5-5 2 1-3 5 4 5-1 2-5-3-4 4-1-1z"/></svg><span class="sr">No photo</span>
+{%- endif -%}
+{%- endmacro -%}
+{%- macro bar(name, value, alt, pct, empty, note='') -%}
+<div class="bar"><dt>{{ name }}</dt><dd><span class="v{% if empty %} none{% endif %}">{{ value }}</span>{% if alt %} <span class="alt">{{ alt }}{{ ',' if note }}</span>{% endif %}{% if note %} <span class="alt note">{{ note }}</span>{% endif %}<span class="track">{% if pct %}<i style="width:{{ pct }}%"></i>{% endif %}</span></dd></div>
+{%- endmacro -%}
+{%- macro fig(name, value, alt, empty) -%}
+<div><dt>{{ name }}</dt><dd><span class="v{% if empty %} none{% endif %}">{{ value }}</span>{% if alt %} <span class="alt">{{ alt }}</span>{% endif %}</dd></div>
+{%- endmacro -%}
+{%- set n = fleet|length -%}
+{%- set about = 'Range, seats, battery and charging power of ' ~ n ~ ' electric and hybrid aircraft, side by side on one scale.' -%}
+{%- if shown -%}
+{%- set p0 = (shown.profiles|selectattr('key', 'equalto', shown.lead)|first) -%}
+{%- set og_title = (shown.maker ~ ' ' ~ shown.name)|trim -%}
+{%- set og_text = p0.card ~ ' ' ~ shown.status ~ '.' -%}
+{%- else -%}
+{%- set og_title = 'Electric aircraft catalogue' -%}
+{%- set og_text = about -%}
+{%- endif -%}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if shown %}{{ og_title }}, electric aircraft catalogue{% else %}Electric aircraft catalogue{% endif %} | NRG2FLY</title>
+<meta name="description" content="{{ og_text }}">
+<link rel="canonical" href="{{ site }}/catalog">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="NRG2FLY">
+<meta property="og:title" content="{{ og_title }}">
+<meta property="og:description" content="{{ og_text }}">
+<meta property="og:url" content="{{ site }}/catalog{% if shown %}?aircraft={{ shown.key }}{% endif %}">
+{% if shown and shown.photo -%}
+<meta property="og:image" content="{{ site }}/plane-images/card/{{ shown.key }}-1200.jpg?v={{ shown.photo.v }}">
+<meta property="og:image:alt" content="{{ og_title }}">
+{% else -%}
+<meta property="og:image" content="{{ site }}/pics/og_card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="NRG2FLY">
+{% endif -%}
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/pics/logos/fav.ico">
+<link rel="apple-touch-icon" href="/pics/logos/NRG2fly_logo_compact.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/catalog.css?v={{ asset_version }}">
+<noscript><style>.tools,.seg,.pro,.cue{display:none}.figs[hidden],.spec[hidden]{display:block!important}.nj,.more{display:block}.grid{align-items:start}</style></noscript>
+<script src="/static/catalog.js?v={{ asset_version }}" defer></script>
+</head>
+<body>
+<a class="skip" href="#fleet">Skip to the aircraft</a>
+<header class="top"><div class="wrap">
+  <a class="logo" href="https://nrg2fly.com"><img src="/pics/logos/NRG2fly_logo_kleur_wide.png" alt="NRG2FLY" width="1417" height="529"></a>
+  <span class="t">Aircraft catalogue</span>
+  <a class="lnk" href="https://nrg2fly.com">nrg2fly.com</a>
+  <a class="btn p" href="/">Open the simulator</a>
+</div></header>
+
+<main>
+<div class="wrap intro">
+  <h1>Electric and hybrid aircraft</h1>
+  <p>Range, seats, battery and charging power of {{ n }} aircraft, side by side. NRG2FLY plans routes and airport charging with the same figures.</p>
+</div>
+
+{% if fleet -%}
+<div class="tools"><form class="wrap" id="tools">
+  {% for dim, label in [('type', 'Type'), ('propulsion', 'Propulsion'), ('status', 'Status')] if filters[dim]|length > 1 -%}
+  <label class="f"><span>{{ label }}</span><select name="{{ dim }}" autocomplete="off"><option value="">All</option>{% for v, words in filters[dim] %}<option value="{{ v }}">{{ words }}</option>{% endfor %}</select></label>
+  {% endfor -%}
+  <label class="f"><span>Sort by</span><select name="sort" autocomplete="off"><option value="">Seats, most first</option><option value="range">Range, longest first</option><option value="battery">Battery, largest first</option><option value="name">Name, A to Z</option></select></label>
+</form></div>
+{%- endif %}
+
+<div class="wrap" id="fleet" tabindex="-1">
+  {% if fleet -%}
+  <div class="meta"><p id="count" role="status">{{ n }} aircraft</p><p class="key">Every bar uses the same scale: range up to {{ '{:,}'.format(scale.range) }} km, seats up to {{ scale.seats }}. Some ranges include reserves and some do not say, so compare them with care.</p>
+    <div class="seg" role="group" aria-label="View"><button type="button" data-view="" aria-pressed="true">Cards</button><button type="button" data-view="list" aria-pressed="false">List</button></div></div>
+  <div class="lh" aria-hidden="true"><span></span><span>Aircraft</span><div><span>Range</span><span>Seats</span><span>Battery</span><span>Cruise</span><span>Charging power</span></div></div>
+  <div class="grid" id="grid">
+  {% for a in fleet %}
+  <article class="ac" id="ac-{{ a.key }}" data-key="{{ a.key }}" data-name="{{ a.name }}" data-type="{{ a.type_key }}" data-status="{{ a.status_key }}">
+    <div class="ph">{{ photo(a, '(min-width:1020px) 410px, (min-width:640px) 48vw, 100vw', loop.index <= 3) }}</div>
+    <div class="id">
+      <p class="mk">{{ a.maker }}</p>
+      <h2><a class="open" href="/catalog?aircraft={{ a.key }}">{{ a.name }}</a></h2>
+      <p class="st">{% if a.stage %}<span class="steps" aria-hidden="true">{% for i in range(stages) %}<i{% if i < a.stage %} class="on"{% endif %}></i>{% endfor %}</span>{% endif %}<span>{{ a.status }}</span>{% if a.power %}<span class="pw">{{ a.power }}</span>{% endif %}</p>
+      {% if a.profiles|length > 1 -%}
+      <fieldset class="pro"><legend class="sr">Version of the {{ a.name }}</legend>{% for p in a.profiles %}<label><input type="radio" name="p-{{ a.key }}" value="{{ p.key }}" autocomplete="off"{% if p.key == a.lead %} checked{% endif %}><span>{{ p.label }}</span></label>{% endfor %}</fieldset>
+      {%- endif %}
+    </div>
+    <div class="fg">
+    {% for p in a.profiles -%}
+    <div class="figs" data-p="{{ p.key }}" data-propulsion="{{ p.propulsion_key }}" data-range="{{ p.range or '' }}" data-seats="{{ p.seats or '' }}" data-battery="{{ p.battery or '' }}"{% if p.ferry %} data-ferry{% endif %}{% if p.key != a.lead %} hidden{% endif %}>
+      {% if a.profiles|length > 1 %}<p class="nj">{{ p.label }}</p>{% endif -%}
+      <dl>
+      {{ bar('Range', p.range_text, p.range_alt, p.range_pct, not p.range, p.range_note) }}
+      {{ bar('Seats', p.seats_text, p.seats_alt, p.seats_pct, not p.seats) }}
+      {{ fig('Battery', p.battery_text, p.battery_alt, not p.battery) }}
+      {{ fig('Cruise', p.speed_text, p.speed_alt, not p.speed_alt) }}
+      {{ fig('Charging power', p.power_text, p.power_alt, not p.power) }}
+      </dl>
+    </div>
+    {% endfor -%}
+    </div>
+    <p class="cue" aria-hidden="true">All figures</p>
+    <details class="more"{% if shown and shown.key == a.key %} open{% endif %}><summary>All figures of the {{ a.name }}</summary>
+    {% for p in a.profiles %}<div class="spec" data-p="{{ p.key }}"{% if p.key != a.lead %} hidden{% endif %}>
+      {% if a.profiles|length > 1 %}<p class="nj">{{ p.label }}</p>{% endif -%}
+      {% for title, lines in p.spec %}<section><h3>{{ title }}</h3><dl>{% for l in lines %}<div><dt>{{ l.name }}</dt><dd><span{% if not l.known %} class="none"{% endif %}>{{ l.value }}</span>{% if l.more %} <span class="alt">{{ l.more }}</span>{% endif %}</dd></div>{% endfor %}</dl></section>{% endfor %}
+      <div class="notes"><p><b>How sure:</b> {{ p.sure }}.</p>{% if p.charge %}<p><b>Charge time:</b> 60% of the battery divided by the charging power. The last part of a charge goes slower.</p>{% endif %}{% if p.energy %}<p><b>Energy:</b> the battery divided by the range. The real use is lower when part of the battery stays in reserve.</p>{% endif %}</div>
+    </div>{% endfor %}
+    </details>
+  </article>
+  {% endfor %}
+  </div>
+  <div class="empty" id="none" hidden><p>No aircraft match these filters.</p><button type="button" class="btn" id="reset">Show all aircraft</button></div>
+  {%- else -%}
+  <div class="empty"><p>The catalogue is empty at the moment. Try again later.</p></div>
+  {%- endif %}
+</div>
+</main>
+
+<footer><div class="wrap">
+  <section><h2>Plan with these aircraft</h2>
+  <p>The Charging Network Simulator works out routes, charging stops and the power an airport needs. It asks for a password: contact NRG2FLY to get access.</p>
+  <p class="go"><a class="btn p" href="/">Open the simulator</a><a class="btn" href="https://nrg2fly.com">Go to nrg2fly.com</a></p></section>
+  <p class="small">The figures come from what manufacturers publish and, where it says so, from our own estimates. They change while an aircraft is in development, so check them with the manufacturer before you rely on them. Names and photos of the aircraft belong to their owners.</p>
+</div></footer>
+
+{% if fleet -%}
+<dialog id="detail" aria-labelledby="dName">
+  <div class="dh"><div><p class="mk" id="dMaker"></p><h2 id="dName" tabindex="-1" autofocus></h2></div><button type="button" class="x" id="dClose" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+  <div class="db"><div class="dl"><div class="ph" id="dPhoto"></div><div id="dId"></div><div id="dBars"></div></div><div id="dSpec"></div><div id="dNotes"></div></div>
+  <div class="df"><button type="button" class="btn" id="dPrev">Previous</button><button type="button" class="btn" id="dNext">Next</button><span id="dPos"></span><a class="btn p" href="/">Open the simulator</a></div>
+</dialog>
+{%- endif %}
+</body>
+</html>

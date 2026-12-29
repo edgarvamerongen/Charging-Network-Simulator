@@ -12,6 +12,8 @@
  *   R2  per-node target via opts.getTargetSoc(ident) -> 0..1 | null  (keys by ident; twice-visited ok).
  *   R5  padding is the FLOWN path: leg ENERGY + TIME are x routingFactor; geographic DISTANCE is not.
  *       over-range when padded leg energy > usable battery (flagged, never aborted — R6).
+ *       The practice margin (CNSSettings.practiceMargin) is on top of that: x factor on the energy, + legMin on the
+ *       time of every leg; each leg names its own share (marginKwh, marginMin). Training circuits are exempt.
  *   R3  charge time here is a preview/TEMPLATE (chargeTimeMin); the DES re-sizes per claimed charger.
  *   R8  reserve/usable from the global CNSSettings.usableFraction only.
  *   R9  no 'charge <= previous leg' clamp — a terminal top-up may exceed the last leg (carried deficit).
@@ -40,6 +42,7 @@ window.CNSFlight = (function () {
     function _chargeTimeMin(e, kw, batt, soc) { const s = _settings(); return (s && s.chargeTimeMin) ? s.chargeTimeMin(e, kw, batt, soc) : (kw ? 60 * e / kw : 0); }
     function _climbOverheadPct() { const s = _settings(); return (s && s.climbOverheadPct) ? s.climbOverheadPct() : 0; }
     function _climbSatFrac() { const s = _settings(); return (s && s.climbSatFrac) ? s.climbSatFrac() : 0.15; }
+    function _margin() { const s = _settings(); return (s && s.practiceMargin) ? s.practiceMargin() : { on: false, pct: 0, legMin: 0, factor: 1 }; }
 
     // How many chargers this aircraft charges on AT ONCE (catalog
     // simultaneous_charging, Notion-driven; e.g. Elysian: 2). Routes carry no
@@ -73,8 +76,10 @@ window.CNSFlight = (function () {
             cruisePerKm: range > 0 ? (batt - eMaxKwh) / range : 0,
         };
     }
-    // Leg energy (kWh) for a FLOWN distance — the one formula every estimator shares.
-    function legEnergyKwh(plane, flownKm) {
+    // Leg energy (kWh) for a FLOWN distance — the one formula every estimator shares: the model, times the practice margin.
+    function legEnergyKwh(plane, flownKm) { return modelLegKwh(plane, flownKm) * _margin().factor; }
+    // The same leg without the margin (the calculation shows the margin as its own term).
+    function modelLegKwh(plane, flownKm) {
         const cp = climbParams(plane);
         if (!cp.applies) {
             const batt = Math.max(0, +plane.battery_kwh || 0), range = Math.max(0, +plane.range_km || 0);
@@ -84,10 +89,11 @@ window.CNSFlight = (function () {
     }
     // Max FLOWN leg (km) on usable battery: the closed-form piecewise inverse of
     // E(d) = usable. Falls back to the distance form range×usableFrac when the
-    // climb model doesn't apply (also correct for battery-less hybrids).
+    // climb model doesn't apply (also correct for battery-less hybrids). The practice
+    // margin divides out: model energy × factor = usable.
     function maxFlownLegKm(plane) {
         const range = Math.max(0, +plane.range_km || 0);
-        const usableFrac = _usableFraction(plane);
+        const usableFrac = _usableFraction(plane) / _margin().factor;
         const cp = climbParams(plane);
         if (!cp.applies || cp.cruisePerKm <= 0) return range * usableFrac;
         const usable = Math.max(0, +plane.battery_kwh || 0) * usableFrac;
@@ -109,6 +115,18 @@ window.CNSFlight = (function () {
         return waypoints.slice();                            // one-way: O..stops..D  (training handled separately)
     }
 
+    // A VISIT (expected traffic): the aircraft lands here after `trainingRangeKm` from somewhere unspecified and
+    // charges to full. It IS an ordinary one-way leg of that length, so it is flown as one, from a point that far
+    // away on the airport's meridian: airways padding, SID/STAR, climb, reserve and every later factor apply
+    // without a second formula. Its direction is unknown, so the wind is left out.
+    function _visitProfile(plane, o, opts) {
+        const km = Math.max(0, +opts.trainingRangeKm || 0), lat = +o.lat || 0;
+        const from = { ident: '', name: 'elsewhere', lat: lat + (lat > 0 ? -1 : 1) * km / 6371 * 180 / Math.PI, lon: o.lon };   // 6371: routing.js's earth radius
+        const p = simulateTrip(plane, [from, o], { tripType: 'one-way', stillAir: true, getTargetSoc: opts.getTargetSoc, getChargerKw: opts.getChargerKw });
+        p.charges.forEach(c => { c.role = 'visit'; });
+        return Object.assign(p, { tripType: 'training', visit: true });
+    }
+
     function simulateTrip(plane, waypoints, opts) {
         opts = opts || {};
         const tripType = opts.tripType || 'one-way';
@@ -122,16 +140,18 @@ window.CNSFlight = (function () {
         const usableFrac = _usableFraction(plane);
         const usable = batt * usableFrac;
         const reserve = batt - usable;
+        const altM = _settings() && _settings().cruiseAltM ? _settings().cruiseAltM(plane) : 0;   // above the ground; a forecast's wind is read there
         const ePerKm = range > 0 ? batt / range : 0;
         // Climb model: training is excluded (ruled), so its legs keep the linear rate.
         const _cp = climbParams(plane);
         const eMaxClimb = (!training && _cp.applies) ? _cp.eMaxKwh : 0;
         const dSatKm = _cp.dSatKm;
         const ePerKmCruise = range > 0 ? (batt - eMaxClimb) / range : 0;   // == ePerKm when the model is off/gated
-        const legEnergy = (d) => (eMaxClimb > 0 && dSatKm > 0)
+        const margin = _margin();
+        const modelEnergy = (d) => (eMaxClimb > 0 && dSatKm > 0)   // == modelLegKwh; the training branch below doesn't use it
             ? ePerKmCruise * d + eMaxClimb * Math.min(1, d / dSatKm)
             : ePerKm * d;
-        const maxFlownKm = (eMaxClimb > 0) ? maxFlownLegKm(plane) : range * usableFrac;   // usable-energy max leg, flown km
+        const maxFlownKm = training ? range * usableFrac : maxFlownLegKm(plane);   // usable-energy max leg, flown km
         const availRangeKm = (range > 0 && route > 0) ? Math.max(0, maxFlownKm - sidStar) / route : 0;   // great-circle reach the planner enforces: the fixed SID/STAR pad is carved out so a padded leg (rawKm·route + sidStar) still respects the plane's max range. The DISPLAYED available range stays the full usable reach (pad shown in the LEG, not the headline reach). With the climb model on, the usable reach solves E(d)=usable in closed form (maxFlownLegKm).
         const getTarget = (typeof opts.getTargetSoc === 'function') ? opts.getTargetSoc : (() => _chargeTargetDefault());
         const _rawChargerKw = (typeof opts.getChargerKw === 'function') ? opts.getChargerKw : (() => 0);
@@ -160,6 +180,7 @@ window.CNSFlight = (function () {
         // ---- TRAINING: closed loop, one charge at the origin (energy capped at usable; UNpadded per G4a/R7) ----
         if (training) {
             const o = waypoints[0];
+            if (opts.visit) return _visitProfile(plane, o, opts);
             const trainKm = Math.max(0, +opts.trainingRangeKm || +plane.training_range_km || 0);
             const consumed = Math.min(ePerKm * trainKm, usable);     // pattern flight burn (unchanged by charging policy)
             const depart = departSocFrac * batt;                      // departs full (departSocFrac=1) unless an interim rotation
@@ -203,18 +224,21 @@ window.CNSFlight = (function () {
             const distKm = rawKm * route + sidStar;              // ROUTED length: airways multiplier, then fixed SID/STAR terminal km
             // Wind: the aircraft holds its cruise airspeed; over the ground it covers distKm at GS, so it flies
             // airKm = distKm × TAS/GS through the air (per segment course, distance-weighted). Identity in still air.
-            const S = _settings(), ws = (S && S.windLeg) ? segs.map(g => ({ g, w: S.windLeg(CNSRouting.courseDeg(g.from, g.to), speed) })) : null;
+            const S = _settings(), ws = (S && S.windLeg && !opts.stillAir) ? segs.map(g => ({ g, w: S.windLeg(CNSRouting.courseDeg(g.from, g.to), speed, { from: g.from, to: g.to, altM }) })) : null;
             const w = ws && ws.length ? { ok: ws.every(x => x.w.ok), factor: rawKm > 0 ? ws.reduce((t, x) => t + x.g.km * x.w.factor, 0) / rawKm : ws[0].w.factor,
                 headKt: rawKm > 0 ? ws.reduce((t, x) => t + x.g.km * x.w.headKt, 0) / rawKm : 0 } : null;
             if (w) w.gsKmh = speed / w.factor;
+            const windGap = w && rawKm > 0 ? ws.reduce((t, x) => t + x.g.km * (x.w.gap || 0), 0) / rawKm : 0;   // share of the leg outside the forecast's area: still air there
             const airKm = distKm * (w ? w.factor : 1);
-            const energyKwh = legEnergy(airKm);                  // flown — the routed length in the air (climb ramp + cruise; linear when the model is off/gated)
-            const flightMin = speed > 0 ? airKm / speed * 60 : 0;   // = distKm / GS
+            const modelKwh = modelEnergy(airKm);                 // flown — the routed length in the air (climb ramp + cruise; linear when the model is off/gated)
+            const energyKwh = modelKwh * margin.factor;          // x the practice margin (1 when off)
+            const marginMin = speed > 0 ? margin.legMin : 0;
+            const flightMin = speed > 0 ? airKm / speed * 60 + marginMin : 0;   // = distKm / GS, + the margin per leg
             const overRange = (w && !w.ok) || energyKwh > usable + 1e-9;   // [R5] padded energy > usable, or a wind the aircraft can't fly
             if (overRange) errors.push({ kind: 'over-range', legIndex: i, energyKwh, usable });
             // Where each turning point falls along the leg, as a fraction of its length (the battery chart marks them).
             let acc = 0; const viaFracs = segs.length > 1 && rawKm > 0 ? segs.slice(0, -1).map(g => (acc += g.km) / rawKm) : undefined;
-            profile.legs.push({ fromIdent: a.ident, fromName: a.name, toIdent: b.ident, toName: b.name, rawKm, distKm, airKm, gsKmh: w ? w.gsKmh : speed, headKt: w ? w.headKt : 0, flightMin, energyKwh, socStartFrac: 0, socEndFrac: 0, overRange, legIndex: i, viaFracs });
+            profile.legs.push({ fromIdent: a.ident, fromName: a.name, toIdent: b.ident, toName: b.name, rawKm, distKm, airKm, gsKmh: w ? w.gsKmh : speed, headKt: w ? w.headKt : 0, flightMin, energyKwh, socStartFrac: 0, socEndFrac: 0, overRange, legIndex: i, viaFracs, marginKwh: energyKwh - modelKwh, marginMin, ...(windGap > 0 ? { windGap } : {}) });
         }
         const turnIdx = (tripType === 'retour' || tripType === 'circular') ? (waypoints.length - 1) : -1;   // chain index of the turnaround (dest); for circular only the closing leg lies past it
 
@@ -291,6 +315,7 @@ window.CNSFlight = (function () {
                 range_km: trip.range_km != null ? trip.range_km : cat.range_km,
                 speed_kmh: trip.speed_kmh != null ? trip.speed_kmh : cat.speed_kmh,
                 training_range_km: trip.trainingRangeKm != null ? trip.trainingRangeKm : cat.training_range_km,
+                seats: cat.seats, cruise_alt_m: cat.cruise_alt_m,   // the height it cruises at (CNSSettings.cruiseAltM)
                 type: cat.type,                       // climb-model gate (wing-borne vs powered-lift) — catalog-sourced, trips don't persist it
                 range_incl_reserves: cat.range_incl_reserves,   // reserves already flown off the catalog range — usableFraction returns 1
                 simultaneous_charging: cat.simultaneous_charging,   // multi-charger aircraft charge on N units at once
@@ -314,6 +339,7 @@ window.CNSFlight = (function () {
                 getTargetSoc: opts.getTargetSoc,
                 getChargerKw: opts.getChargerKw || (() => 0),
                 trainingRangeKm: plane.training_range_km,
+                visit: !!trip.visit,
                 departSocFrac: opts.departSocFrac,      // per-rotation (scheduler); undefined -> default 1
                 terminusToFull: opts.terminusToFull,    // per-rotation (scheduler); undefined -> default true
             });
@@ -334,5 +360,8 @@ window.CNSFlight = (function () {
         return ch ? ch.energyKwh : null;
     }
 
-    return { simulateTrip, _expandChain, profileForTrip, chargeEnergyAt, climbParams, legEnergyKwh, maxFlownLegKm, nChargers };
+    /** Air km per ground km on a profile's leg: what the wind does to its time. 1 in still air and for a circuit. */
+    const airRatio = (l) => (l && l.airKm > 0 && l.distKm > 0 ? l.airKm / l.distKm : 1);
+
+    return { simulateTrip, airRatio, _expandChain, profileForTrip, chargeEnergyAt, climbParams, legEnergyKwh, modelLegKwh, maxFlownLegKm, nChargers };
 })();

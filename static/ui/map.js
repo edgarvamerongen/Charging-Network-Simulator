@@ -19,7 +19,7 @@
       : fit.state === 'short' ? `Runway too short for the ${nm}${need ? ' (needs ' + UI.esc(need[1]) + ')' : ''}` : `No suitable runway for the ${nm}`;
     const fitHtml = fit ? `<div class="m ${fit.state === 'ok' || fit.state === 'unknown' ? '' : 'bad'}">${fitTxt}</div>` : '';
     return `<div class="pp"><img class="pp-photo" src="/api/airport-photo/${encodeURIComponent(a.ident)}" alt="" onerror="this.remove()"><div class="t"><span>${UI.esc(a.name)}</span><span class="ic2">${UI.esc(a.ident)}${a.iata_code ? ' · ' + UI.esc(a.iata_code) : ''}</span></div>
-      <div class="m">${UI.esc(a.municipality || '')}${a.municipality ? ' · ' : ''}${UI.esc((a.type || '').replace('_', ' '))}${rw ? ' · runway ' + Math.round(rw) + ' m' : ' · no runway data'}</div>${fitHtml}
+      <div class="m">${UI.esc(a.municipality || '')}${a.municipality ? ' · ' : ''}${UI.esc((a.type || '').replace('_', ' '))}${rw ? ' · runway ' + Math.round(rw) + ' m' : ' · no runway data'}</div>${fitHtml}${UI.weather.popupHtml(a.ident)}${UI.live.paneHtml(a.ident)}
       <div class="acts"><button onclick="setOrigin(airportByIdent['${UI.esc(a.ident)}']);CNSUI.map.closePopup()">Departure</button><button onclick="setDest(airportByIdent['${UI.esc(a.ident)}']);CNSUI.map.closePopup()">Destination</button><button onclick="setStop(airportByIdent['${UI.esc(a.ident)}']);CNSUI.map.closePopup()">Stop</button></div></div>`;
   }
   function init() {
@@ -84,12 +84,13 @@
   function drawAssets() {
     if (!map) return;
     assetLayer.clearLayers(); if (!S.showAssets) return;
-    Object.values(UI.assets()).forEach(x => { const a = UI.byId()[x.icao]; if (!a) return;
+    // Sites with a live source last, so their pin (and the status on it) lies on top of a neighbour's.
+    Object.values(UI.assets()).sort((p, q) => !!p.live - !!q.live).forEach(x => { const a = UI.byId()[x.icao]; if (!a) return;
       const construction = x.status === 'construction';
       // The teardrop stands ABOVE its airport (anchor at the tail's tip), so the airfield dot under it stays clickable.
-      const m = L.marker(UI.ll(a), { pane: 'pins', title: x.name, icon: L.divIcon({ className: '', html: `<div class="nrg-pin${construction ? ' construction' : ''}"><div class="head"><img src="/pics/logos/NRG2fly_icon_circle_inv.png" alt=""></div><div class="tail"></div></div>`, iconSize: [0, 0], iconAnchor: [0, 0] }) });
-      m.bindPopup(`<div class="pp"><div class="t"><span>${UI.esc(x.name)}</span><span class="ic2">${UI.esc(x.icao)}</span></div><div class="m">${UI.esc(x.network || 'NRG2FLY')} charging${construction ? ' · under construction' : ''} · ${(x.plugs || []).length} plug${(x.plugs || []).length === 1 ? '' : 's'}</div>
-        <div class="plugs">${(x.plugs || []).map(p => `<div><span>${UI.esc(p.label)} · ${UI.esc(p.connector)}</span><b class="num">${p.power_kw} kW</b></div>`).join('')}</div></div>`);
+      const m = L.marker(UI.ll(a), { pane: 'pins', title: UI.live.pinTitle(x), icon: L.divIcon({ className: '', html: `<div class="nrg-pin${construction ? ' construction' : ''}"><div class="head"><img src="/pics/logos/NRG2fly_icon_circle_inv.png" alt=""></div><div class="tail"></div>${UI.live.pinHtml(x)}</div>`, iconSize: [0, 0], iconAnchor: [0, 0] }) });
+      m.bindPopup(() => `<div class="pp"><div class="t"><span>${UI.esc(x.name)}</span><span class="ic2">${UI.esc(x.icao)}</span></div><div class="m">${UI.esc(x.network || 'NRG2FLY')} charging${construction ? ' · under construction' : ''} · ${(x.plugs || []).length} plug${(x.plugs || []).length === 1 ? '' : 's'}</div>
+        ${UI.weather.popupHtml(x.icao)}${UI.live.popupHtml(x)}</div>`);
       assetLayer.addLayer(m); });
   }
   // Distance to SHOW on a leg label: the ROUTED leg (great-circle × routing padding) + the
@@ -209,7 +210,7 @@
     aps.forEach(x => { const w = 7 * x.id.length + 8, R = [x.pt.x + x.r + 3, x.pt.y - 8, x.pt.x + x.r + 3 + w, x.pt.y + 8], Lb = [x.pt.x - x.r - 3 - w, x.pt.y - 8, x.pt.x - x.r - 3, x.pt.y + 8];
       x.side = clear(R) ? 'left' : clear(Lb) ? 'right' : null; if (x.side) taken.push(x.side === 'left' ? R : Lb); });
     aps.forEach(({ id, a, r, side }) => { const on = !!fl && lit.has(id), tip = S.filter === id ? 'Show all airports' : 'Show ' + id + ' in the network';
-      netLayer.addLayer(L.circleMarker(UI.ll(a), { pane: 'net', radius: r, fillColor: '#32326E', fillOpacity: on ? .9 : .25, color: '#fff', weight: 1.5, opacity: on ? 1 : .4, bubblingMouseEvents: false }).on('click', () => isolate(id)).bindTooltip(side ? tip : id + ': ' + tip.toLowerCase(), { direction: 'top', offset: [0, -r] }));
+      netLayer.addLayer(L.circleMarker(UI.ll(a), { pane: 'net', radius: r, fillColor: '#32326E', fillOpacity: on ? .9 : .25, color: '#fff', weight: 1.5, opacity: on ? 1 : .4, bubblingMouseEvents: false }).on('click', () => isolate(id)).bindTooltip(UI.esc(side ? tip : id + ': ' + tip.toLowerCase()), { direction: 'top', offset: [0, -r] }));
       if (side) netLayer.addLayer(L.marker(UI.ll(a), { pane: 'pins', keyboard: false, title: tip, icon: L.divIcon({ className: '', html: `<div class="netlbl${on ? '' : ' dim'}" style="${side}:${Math.round(r + 3)}px">${UI.esc(id)}</div>`, iconSize: [0, 0] }) }).on('click', () => isolate(id))); });
   }
   function highlightAirports(idents) {
@@ -221,7 +222,10 @@
     });
   }
   // The rail (420 px + margins) on the left and the timeline drawer at the bottom are both kept clear.
-  function fitNet() { if (!map) return; const pts = []; netLayer.eachLayer(l => { if (l.getLatLngs) pts.push(...l.getLatLngs()); }); if (pts.length) map.fitBounds(L.latLngBounds(pts), Object.assign(pads(), { maxZoom: 8, animate: false })); }
+  function fitNet() { if (!map) return; const pts = []; netLayer.eachLayer(l => { if (l.getLatLngs) pts.push(...l.getLatLngs()); });
+    // Expected traffic at one airport is one point: give it some land around, or it is centred behind the timeline.
+    const p0 = pts[0]; if (p0 && CNSDemand.loadFolder().some(t => t.visit) && pts.every(p => Math.abs(p.lat - p0.lat) < 1e-4 && Math.abs(p.lng - p0.lng) < 1e-4)) pts.push(L.latLng(p0.lat - .4, p0.lng - .6), L.latLng(p0.lat + .4, p0.lng + .6));
+    if (pts.length) map.fitBounds(L.latLngBounds(pts), Object.assign(pads(), { maxZoom: 8, animate: false })); }
   function setBase(n) { S.base = BASE_DEF[n] ? n : 'light'; if (!map) return; map.whenReady(() => Object.keys(BASE_DEF).forEach(k => map.ml.getLayer('base-' + k) && map.ml.setLayoutProperty('base-' + k, 'visibility', k === S.base ? 'visible' : 'none'))); }
   function setGlobe(on) { S.globe = !!on; if (map) map.setGlobe(S.globe); }
   function flyTo(a) { if (!map) return; map.flyTo(UI.ll(a), Math.max(map.getZoom(), 8)); setTimeout(() => L.popup({ offset: [0, -2] }).setLatLng(UI.ll(a)).setContent(popupHtml(a)).openOn(map), 950); }

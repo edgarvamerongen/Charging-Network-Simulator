@@ -252,7 +252,7 @@ svg.ic{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.6;str
 .ntool select{height:28px;border:1px solid var(--control);border-radius:var(--r);padding:0 8px;background:var(--surface);font-size:12px;outline:none}
 .ntool .sp{flex:1}
 .ap{border-bottom:1px solid var(--line)}
-.ap>button{display:grid;grid-template-columns:52px 1fr auto auto auto 18px;gap:10px;align-items:center;width:100%;padding:9px var(--pad);text-align:left;font-size:12.5px}
+.ap>button{display:grid;grid-template-columns:52px 1fr auto auto 18px;gap:10px;align-items:center;width:100%;padding:9px var(--pad);text-align:left;font-size:12.5px}
 .ap>button:hover{background:var(--canvas)}
 .ap .id{font-weight:600;letter-spacing:.03em}
 .ap .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -613,3 +613,176 @@ body.proto .drawer.open{height:var(--tl-h,40vh)}
 .rg-lbl{background:none;border:none}
 .map-nogl{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);max-width:420px;padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);font-size:13px;color:var(--ink);text-align:center}
 .maplibregl-popup{z-index:2000}   /* above every marker, as Leaflet's popup pane (700) sat above the pins */
+
+/* ---------- live charger status ---------- */
+.lv-m{width:12px;height:12px;flex:none;fill:none;stroke:none}
+.lv-m :first-child{fill:currentColor;stroke:currentColor;stroke-width:1.4;stroke-linejoin:round}
+.lv-m :last-child{fill:none;stroke:#fff;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.lv-m.free{color:var(--success)}.lv-m.busy{color:var(--ink)}.lv-m.down{color:var(--danger)}.lv-m.none{color:var(--muted)}
+.lv-m.old :first-child,.lv-m.none :first-child{fill:#fff}.lv-m.old :last-child,.lv-m.none :last-child{stroke:currentColor}   /* outline: last known, or nothing known */
+/* pin: the mark sits on the head's upper right */
+.nrg-pin .lv-pin{position:absolute;right:-5px;top:-4px}.nrg-pin .lv-m{display:block;width:16px;height:16px;padding:1px;background:#fff;border-radius:50%}
+.nrg-pin .lv-m.busy,.nrg-pin .lv-m.down{border-radius:4px}
+/* text beside a mark, wherever it stands */
+.lv-t{display:inline-flex;align-items:baseline;gap:6px;font-size:12px;line-height:1.35}.lv-t .lv-m{position:relative;top:2px}.lv-t small{font-size:11px;color:var(--muted);white-space:nowrap}
+.lv-n{font-size:11px;color:var(--muted)}
+/* popup: chargers by use, one line each */
+.pp .plugs.lv{min-width:290px}
+.pp .plugs .lv-cap{padding:8px 0 2px;font-size:11px;color:var(--muted);align-items:baseline}.pp .plugs .lv-cap:first-child{padding-top:0}.pp .plugs .lv-cap .cap{font-size:10px}
+.pp .plugs .lv-c{display:grid;grid-template-columns:1fr auto 92px;gap:14px;align-items:baseline;line-height:1.35}.pp .plugs .lv-c b{font-weight:400;color:var(--muted)}
+.pp .plugs .lv-t{font-size:11.5px}
+.lv-foot{margin-top:8px;padding-top:7px;border-top:1px solid var(--line);font-size:11px;color:var(--muted)}
+/* airport card and Plan */
+.lv-route{margin-top:8px;display:grid;gap:6px}
+.lv-ap{display:grid;grid-template-columns:44px 1fr;gap:4px;align-items:baseline;font-size:12px}.lv-ap>b{font-size:11px;font-weight:600;letter-spacing:.03em}
+.lv-pane{grid-template-columns:auto 1fr;gap:14px;margin-top:10px}
+.rail .body>.lv-route{margin:0;padding:10px var(--pad);border-bottom:1px solid var(--line)}   /* in the result it is a section of its own */
+/* (end: live charger status) */
+
+/* ---------- winter and practice margin ---------- */
+#winterDd{width:310px}
+#winterDd .h{padding-left:0}
+#winterDd .wsl{gap:2px}
+#winterDd .wsl label{flex-flow:row wrap;justify-content:space-between;height:auto;padding:4px 0 0;background:none}
+#winterDd .wsl label b{position:static}
+#winterDd .wsl input{width:100%;margin:4px 0}
+#winterDd .hint{margin:0 0 8px}
+/* the practice band: "up to 186 in practice" under a figure, and what no longer fits */
+.stats{grid-template-columns:1.2fr 1.3fr 1fr}   /* room for "up to 1:33 h in practice" on one line */
+.stats .prac{margin-right:-8px}
+.tiles.t3{grid-template-columns:1.25fr 1fr 1fr}
+.ap .pane .tiles3{grid-template-columns:1fr 1.3fr 1fr}
+.tiles .prac{white-space:normal}   /* four tiles are too narrow for one line */
+.tiles.t4{grid-template-columns:repeat(4,auto)}.tiles.t4>div{padding:10px;min-width:auto}.tiles.t4 .v{white-space:nowrap}.tiles.t4.long>div{padding:10px 8px}.tiles.t4.long .v{font-size:15px;line-height:1.68}   /* one airport: each tile as wide as its figure needs, so no label is cut; `long`: figures that would not fit side by side (network.js) */
+.prac .lnk{font-size:inherit;font-weight:400;color:inherit;padding:0;height:auto}
+.prac-note{padding:9px var(--pad);border-bottom:1px solid var(--line);font-size:12px;line-height:1.45}
+.prac-note b{font-weight:600;color:var(--danger)}
+/* the topbar holds one more control: the search field gives way first, then the title, then the menu labels (the
+   text stays in the button for a screen reader) */
+.topbar>*{flex:none}.topbar .tb{white-space:nowrap}
+.topbar>.search{flex:0 1 300px;min-width:150px}
+.topbar .search input{width:100%}
+@media (max-width:1280px){.topbar .brand .t{display:none}}
+@media (max-width:1200px){#mapBtn,#shareBtn,#expBtn,#helpBtn{font-size:0;gap:0}}
+/* (end: winter and practice margin) */
+
+/* ---------- expected traffic ---------- */
+/* first thing on an empty network */
+.vis-start{display:grid;grid-template-columns:1fr auto;gap:14px;align-items:center;margin:12px var(--pad) 0;padding:12px;border:1px solid var(--line-2);border-radius:var(--r)}
+.vis-start b{display:block;font-size:13px;font-weight:600}
+.vis-start small{display:block;margin-top:2px;font-size:11.5px;line-height:1.4;color:var(--muted)}
+.vis-start .btn{flex:none;padding:0 12px}
+.ph .tools .btn{flex:none;height:28px;padding:0 8px}
+.ph:has(.tools .btn,.vis-far){gap:8px}.ph:has(.btn,.vis-far) .tools{flex:none;white-space:nowrap}
+.vis-far{color:var(--danger)}   /* the header's second line */
+/* on the airport card */
+.vis-lnks{display:flex;gap:12px}
+.vis-add{margin:12px 0 0}
+.ap .nm small{white-space:normal}   /* a second line rather than a cut "NRG2FLY site" */
+.fl .freq.vis-f input{width:34px}   /* up to 1,400 a week */
+.vis-when{margin:4px 0 2px}
+.fl .t small.wrap{white-space:normal}
+.size-rec small{display:block;margin-top:2px;font-size:11px;color:var(--muted)}
+.size.wait .tbl,.size.wait .size-rec,.alert.wait{opacity:.45}.size.wait .lbl .hint{margin-top:0}   /* the last answer, while the next one is worked out */
+/* the dialog */
+.modal-box:has(.vis){width:720px}
+.vis .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.vis-intro{font-size:13px;line-height:1.45;margin-bottom:12px}
+.vis-ap label{display:block;margin-bottom:6px}
+.modal-box .vis-ap input{padding-right:56px}
+.vis-ap .icao{top:auto;bottom:0}
+.vis #visNote:empty{display:none}
+.vis-t{margin-top:14px}
+.vis-t th{vertical-align:bottom;white-space:nowrap}
+.vis-t td{padding-top:6px;padding-bottom:6px;vertical-align:middle;font-size:12.5px;white-space:nowrap}
+.vis-t td:first-child{width:100%}
+.vis-t .sel{width:100%;min-width:180px;height:28px;font-size:12.5px}
+.vis-t .rm{width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;color:var(--faint);vertical-align:middle}
+.vis-t .rm:hover{color:var(--danger)}
+.vis-t tr.bad td{border-bottom:0}
+.vis-t tr.why td{padding:0 0 8px;font-size:11.5px;color:var(--danger)}
+.vis-in{display:inline-flex;align-items:center;height:28px;border:1px solid var(--control);border-radius:var(--r);background:var(--surface)}
+.vis-in:focus-within{border-color:var(--ink);outline:1px solid var(--ink)}
+.vis-in:has([aria-invalid=true]){border-color:var(--danger)}
+.vis-in input{width:44px;height:26px;border:0;outline:0;background:none;padding:0 2px 0 6px;text-align:right;font-variant-numeric:tabular-nums;-moz-appearance:textfield;appearance:textfield}
+.vis-in input::-webkit-inner-spin-button,.vis-in input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.vis-in .u,.vis-in small{height:26px;padding:0 7px 0 2px;display:inline-flex;align-items:center;font-size:11.5px;color:var(--muted)}
+.vis-in .u:hover{color:var(--ink);text-decoration:underline;text-underline-offset:2px}
+.vis-more{display:flex;justify-content:space-between;margin-top:8px}
+.vis-sp{border:0;margin-top:16px}
+.vis-sp legend{padding:0;margin-bottom:6px}
+.vis-sp .seg{display:flex}
+.vis-foot{position:sticky;bottom:0;background:var(--surface);z-index:2}   /* the totals and the buttons stay in view however long the list */
+.vis-sum{display:flex;gap:36px;padding:10px 16px;border-top:1px solid var(--line);background:var(--canvas)}
+.vis-sum b{display:block;font-size:18px;font-weight:600;letter-spacing:-.02em;margin-top:2px}
+.vis-sum b small{font-size:11px;font-weight:500;color:var(--muted);margin-left:2px}
+/* (end: expected traffic) */
+
+/* ---------- time windows ---------- */
+.wins-h{margin-top:10px;margin-bottom:6px}
+.win{display:grid;grid-template-columns:auto auto auto minmax(0,1fr) minmax(0,1.2fr) 18px;gap:5px;align-items:center;margin-bottom:6px;font-size:12px}
+.win .mu{color:var(--muted)}
+.win input[type=time]{height:24px;padding:0 5px;border:1px solid var(--control);border-radius:var(--r);background:var(--surface);outline:0;font-size:12px;font-variant-numeric:tabular-nums;line-height:22px}
+.win input[type=time]::-webkit-calendar-picker-indicator{display:none}
+.win input[type=time]::-webkit-datetime-edit{padding:0}
+.win input[type=time]:focus{border-color:var(--accent)}
+.win .glim{min-width:0}
+.win .glim input{width:0;min-width:0;flex:1;padding-left:3px}.win .glim input::placeholder{font-size:11px}
+.win .glim .pre{padding:0 0 0 6px}
+.win .rm{color:var(--faint);width:18px;height:18px;display:flex;align-items:center;justify-content:center}.win .rm:hover{color:var(--danger)}
+.win.bad input[type=time],.win.bad .glim{border-color:var(--danger)}
+.wins .err{margin:-2px 0 8px;font-size:11px}
+.wins+.glim-note{margin:0 0 2px}
+.drawer .dh{gap:14px}.drawer .dh .t{min-width:0;white-space:nowrap}.drawer .dh .t span{overflow:hidden;text-overflow:ellipsis}.drawer .dh .tools{flex:none;white-space:nowrap}   /* the drawer head stays one line: smart charging makes its text long */
+.grow.sub .track{overflow:hidden}   /* a charge that waits for power can run on past 23:00 */
+.grow.load .track path.lim{fill:none;stroke:var(--accent);stroke-width:1.5;stroke-dasharray:4 3;vector-effect:non-scaling-stroke}
+.grow.load.priced{height:68px}
+.grow.load .wb{position:absolute;top:0;bottom:0;font-style:normal;text-align:center}
+.grow.load .wb.own{background:rgba(50,50,110,.055);border-left:1px solid var(--line-2);border-right:1px solid var(--line-2)}
+.grow.load .wb b{display:block;font-size:10px;line-height:1;padding-top:1px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
+.grow.load .wl{position:absolute;pointer-events:none;text-align:center;line-height:1}
+.grow.load .wl b{display:inline-block;font-size:10px;line-height:1;font-weight:600;color:var(--accent);background:var(--surface);padding:0 3px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.grow.load .wl.day{text-align:right}
+/* what does not fit on the first line of the timeline's legend goes whole to the next */
+.glegend{flex-wrap:wrap;row-gap:4px}.glegend>span{white-space:nowrap}
+.grow.load .glim-l span{font-style:normal}   /* the same letter as the label of a window's limit */
+/* (end: time windows) */
+
+/* ---------- export to flight planning apps ---------- */
+#expDd{min-width:312px}   /* a return with one stop on one line */
+#expDd .hint{margin:0;padding:0 8px 6px;font-size:11.5px;line-height:1.45}
+#expDd button small{margin-left:auto;font-size:11px;color:var(--muted)}
+#expDd button:disabled{color:var(--faint);background:none;cursor:default}
+/* (end: export to flight planning apps) */
+
+/* ---------- weather ---------- */
+:root{--warn:#8a5300}   /* amber as text: 6.3:1 on white */
+.wdd#windDd{width:330px;padding:8px 12px 10px}
+#windDd .h{padding-left:0}
+.wdd .seg{display:flex;margin:2px 0 8px}
+.dd .seg button{flex:1;width:auto;height:auto;padding:0 4px;border-radius:0;justify-content:center;font-size:12px}
+.dd .seg button.on::after{content:none}.dd .seg button.on:hover{background:var(--ink)}
+#wxHand{margin-top:10px}#wxHand .wsl label{height:auto;padding:0 8px}
+.wx-f{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:32px;font-size:12.5px}
+.dd .wx-f label{display:block;width:auto;height:auto;padding:0;cursor:default}.dd .wx-f label:hover{background:none}
+.wx-f .sel{min-width:112px;height:26px;font-size:12px}.wx-f .glim{width:112px;height:26px}.wx-f .glim input{flex:1;width:0;min-width:0;height:24px}.wx-f .glim input::placeholder{color:var(--muted);font-size:11.5px}
+.wx-by{display:flex;justify-content:flex-end;font-size:11px;color:var(--muted);margin:-1px 0 2px;min-height:15px}.wx-by .lnk{display:inline;width:auto;height:auto;padding:0;font-size:11px}
+#wxStatus:not(:empty){margin:8px 0;padding:7px 9px;border:1px solid var(--line-2);border-radius:var(--r)}
+#wxStatus:has(.warn){border-color:var(--warn)}
+.tb.wind.warn b{color:var(--warn)}
+.wx-s{display:flex;gap:7px;align-items:baseline;font-size:12px;line-height:1.45}.wx-s.warn{color:var(--warn)}
+.wx-s .lnk,.dd .wx-s .lnk{display:inline;width:auto;height:auto;padding:0;font-size:12px;white-space:nowrap}
+.wx-i{width:12px;height:12px;flex:none;position:relative;top:1.5px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+/* in the result: a section of its own */
+.wx-sec{padding:10px var(--pad) 11px;border-bottom:1px solid var(--line);font-size:12px;line-height:1.45}
+.wx-sum{font-size:12.5px;margin-bottom:9px}.wx-sum b{font-weight:600}.wx-sum .wx-s+div{margin-top:4px}.wx-sum:empty{margin:0}
+.wx-air{margin-top:5px;display:grid;gap:7px}
+.wx-ap{display:grid;grid-template-columns:44px 1fr;gap:4px;align-items:baseline}.wx-ap>b{font-size:11px;font-weight:600;letter-spacing:.03em}
+.wx-n{font-size:11px;color:var(--muted)}.wx-ap .wx-s{margin-top:1px}
+.wx-cold{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border:1px solid var(--line-2);border-radius:var(--r)}.wx-cold .btn{flex:none;padding:0 10px}
+.wx-sec .hint{margin-top:8px}
+.wx-form{margin-top:8px}.wx-form:empty{display:none}
+@media (max-width:1480px){body.proto .topbar .brand .t{display:none}}   /* the prototype's tag takes the room */
+.wx-net{padding:9px var(--pad);border-bottom:1px solid var(--line);font-size:12px;line-height:1.45}.wx-net .hint{margin-top:3px}
+.pp .wx-pop{font-size:11.5px;margin-top:6px;max-width:300px}.pp .wx-pop b{font-weight:600}
+/* (end: weather) */

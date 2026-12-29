@@ -83,6 +83,20 @@ of its parity checks. Don't add features there. Phones still get `/m/`.
   golden check and DES gate. The `tests/ui` browser harness is the exception: it
   runs against a real server, so it sees whatever catalog that server has.
 
+## Rules the features depend on (details in `FEATURES.md`)
+
+- **Share links are untrusted.** Only `static/buildshare.js` (`cleanBuild`, `cleanRoute`, `cleanStored`) lets a link in: a new field must be
+  added there. Every stored value printed as HTML goes through `UI.esc`.
+- **A charger has a purpose** (`airports/airport_chargers.json`, `live`): only `use: aircraft` may ever read as an aircraft charger.
+- **`/catalog` is public.** `catalog_page.PUBLIC_FIELDS` is a whitelist; the `source` notes never leave the server. What is typed in Notion is public
+  within one sync.
+- **NOAA: 10 seconds between two forecast fetches** from one address, for scripts too. Never fetch weather per user.
+- **A forecast is one day:** no figure per year while `CNSWeather.dayOnly(trips)` is true.
+- **A visit** is `tripType: 'training'` plus `visit: true`: check `visit` first, everywhere.
+- **One place per factor:** practice margin and wind in `flight-model.js`/`windLeg`, winter in `effectiveChargePower`/`usableFraction`, revenue in
+  `UI.network.revOf`. A factor that changes numbers is named in the PDF and the workbook (`CNSReport._factors`).
+- The practice margin is off by default; switching the default on changes every old share link.
+
 ## Guided tour
 
 The onboarding tour lives in `static/ui/tour.js` (Driver.js). Step content +

@@ -25,6 +25,48 @@ window.CNSReport = (function () {
                 : null);
     }
 
+    // ---------- time windows: what each takes of the day, priced as the app prices it ------------
+    // null without any, so such an airport's payload is what it always was. The server multiplies the shares by the
+    // daily energy (economics.py): the PDF, the spreadsheet formulas and the screen give one revenue.
+    function _windowsAt(ident, cfg) {
+        const T = window.CNSTariff;
+        if (!T || !T.clean(cfg.windows).length) return null;
+        const sm = CNSScheduler.smartAt(ident), rate = CNSSettings.chargeRate();
+        return {
+            applied: sm.enabled, unfinished: sm.unfinished,   // smart charging off = the power limits don't hold
+            rows: T.perWindow(cfg, CNSScheduler.loadCurve(ident).pts, rate).rows
+                .map(r => ({ from: r.w ? r.w.from : null, to: r.w ? r.w.to : null, kw: r.kw, eur: r.w ? r.w.eur : null, share: r.share })),
+        };
+    }
+
+    // ---------- expected traffic (visits): stored as tripType 'training' + visit, called a visit everywhere ----------
+    const _typeOf = (t) => t.visit ? 'visit' : t.tripType;
+    /** The visits of one entry share lanes on the printed day: an aircraft that lands after another has left goes
+        on the same line, so a day with 200 visits still fits a page. Other rows stay one lane per aircraft. */
+    function _packVisits(rows) {
+        const out = rows.filter(r => !r.trip.visit), byTrip = new Map();
+        rows.filter(r => r.trip.visit).forEach(r => { if (!byTrip.has(r.trip.id)) byTrip.set(r.trip.id, []); byTrip.get(r.trip.id).push(...r.rotations.map(rot => ({ row: r, rot }))); });
+        byTrip.forEach(list => {
+            const lanes = [];
+            list.sort((a, b) => a.rot.takeoff - b.rot.takeoff).forEach(({ row, rot }) => {
+                let L = lanes.find(l => l.end <= rot.takeoff);
+                if (!L) lanes.push(L = { row: { ...row, rotations: [] }, end: 0 });
+                L.row.rotations.push(rot); L.end = rot.end;
+            });
+            out.push(...lanes.map(l => l.row));
+        });
+        return out;
+    }
+
+    /** The charger a flight is timed on here: the one it is pinned to; for a visit its own, or with that one gone the one
+        the day puts it on. Undefined for any other: planCharging deals those over the fleet by size. */
+    function _chargerOf(t, ident, fleet) {
+        if (t.chargerOverride || !t.visit) return t.chargerOverride;
+        if (fleet.some(c => c.id === t.chargerId)) return t.chargerId;
+        const g = CNSScheduler.runGlobal(), L = g.free.lanes.find(l => l.trip.id === t.id), ph = L && L.rotations[0].phases.find(p => p.bays);
+        return ph && (fleet.find(c => c.power_kw === g.pools[ident][ph.bays[0]].power) || {}).id;
+    }
+
     // ---------- per-airport: charger fleet, contribs, rotations ------------
     function _buildAirport(a) {
         const ident = a.ident;
@@ -70,8 +112,9 @@ window.CNSReport = (function () {
                 : (engCache[c.t.id] = (window.CNSFlight && CNSFlight.profileForTrip) ? CNSFlight.profileForTrip(c.t, { getTargetSoc, getChargerKw: () => tripChargerKw }) : null);
             return {
                 _i: i, name: c.t.planeName,
-                energy: prof ? (CNSFlight.chargeEnergyAt(prof, c) ?? 0) : 0,   // engine charge energy (0 if unresolvable)
+                energy: prof && c.t.feasible !== false ? (CNSFlight.chargeEnergyAt(prof, c) ?? 0) : 0,   // engine charge energy (0 if unresolvable, or not flown: no route, too far)
                 size: CNSDemand.batteryOf(c.t),
+                forcedChargerId: _chargerOf(c.t, ident, fleet),
                 nChargers: (window.CNSFlight && CNSFlight.nChargers)          // multi-charger aircraft book N bays at once
                     ? CNSFlight.nChargers((window.PLANES_BY_ID || {})[c.t.planeId] || c.t) : 1,
             };
@@ -115,10 +158,11 @@ window.CNSReport = (function () {
             }
             return {
                 planeName: t.planeName,
-                tripType: t.tripType,
+                tripType: _typeOf(t),
                 multiLeg: !!t.multiLeg,
                 role: c.role,
                 other: c.other,
+                ...(t.visit ? { flownKm: +t.trainingRangeKm || 0, spread: t.spread, tooFar: t.feasible === false } : t.feasible === false ? { noRoute: true } : {}),
                 direction: c.direction || null,
                 freqN: t.freqN,
                 freqUnit: t.freqUnit,
@@ -131,7 +175,7 @@ window.CNSReport = (function () {
         });
 
         const sInfo = CNSScheduler.summary(ident);
-        const peakKw = (sInfo.peakKw || plan.peakPower || 0) * _gridMul();   // grid side, as the app prints it
+        const peakKw = (sInfo.peakKw || (sInfo.chargeMin > 0 ? 0 : plan.peakPower) || 0) * _gridMul();   // grid side, as the app prints it
         // Daily charging hours come from the DES summary (chargeMin = Σ charge-phase
         // minutes here — the very bars the Gantt below draws), so the PDF figure always
         // matches the scheduler. The old per-trip estimate it replaced priced
@@ -143,7 +187,7 @@ window.CNSReport = (function () {
         // view (CNSScheduler.rotationsAt). The phases are already actual-timed
         // (queue waits + upstream delays baked in), so the PDF Gantt matches
         // the on-screen scheduler exactly and is cross-airport consistent.
-        const rows = (window.CNSScheduler && CNSScheduler.rotationsAt) ? CNSScheduler.rotationsAt(ident) : [];
+        const rows = _packVisits((window.CNSScheduler && CNSScheduler.rotationsAt) ? CNSScheduler.rotationsAt(ident) : []);
         const rotations = rows.map(row => {
             const t = row.trip;
             // Same role vocabulary as the contribs above (both CNSDemand.roleAt) — the rows
@@ -161,7 +205,7 @@ window.CNSReport = (function () {
                 })),
             }));
             return {
-                route: t.tripType === 'circular'
+                route: t.visit ? `Visit, ${Math.round(+t.trainingRangeKm || 0)} km flown in` : t.tripType === 'circular'
                     ? `${_short(t.originName)} → ${_short(t.destName)} → ${_short(t.originName)}`
                     : `${_short(t.originName)} → ${_short(t.destName)}`,
                 planeName: t.planeName,
@@ -172,7 +216,9 @@ window.CNSReport = (function () {
         });
 
         const dbRec = (window.airportByIdent || {})[ident] || {};
+        const windows = _windowsAt(ident, cfg);
         return {
+            ...(windows ? { windows } : {}),
             ident,
             name: a.name,
             lat: a.lat,
@@ -195,6 +241,7 @@ window.CNSReport = (function () {
     function _routesFromFlights(flights) {
         return flights.map(t => {
             const wp = [[+t.originLat, +t.originLon]];
+            if (t.visit) return { waypoints: wp, retour: false };   // an airport on the map, no line
             if (t.multiLeg && Array.isArray(t.stops)) t.stops.forEach(s => wp.push([+s.lat, +s.lon]));
             wp.push([+t.destLat, +t.destLon]);
             return { waypoints: wp, retour: t.tripType === 'retour' };
@@ -236,7 +283,7 @@ window.CNSReport = (function () {
         rawAirports.forEach(a => {
             const cfg = cfgs[a.ident] || {};
             const dflt = a.contribs[0].t;
-            const ids = (cfg.chargers && cfg.chargers.length) ? cfg.chargers : [dflt.chargerId];
+            const ids = (cfg.chargers && cfg.chargers.length) ? cfg.chargers : a.contribs.some(c => c.t.visit) ? CNSDemand.defaultChargerFleet(a.contribs) : [dflt.chargerId];
             ids.forEach((id, i) => {
                 const c = _chargerById(id, i === 0 ? dflt.chargerName : null, i === 0 ? dflt.chargerPower : null);
                 if (c && !seen.has(c.id)) seen.set(c.id, { id: c.id, name: c.name, power_kw: c.power_kw });
@@ -274,14 +321,40 @@ window.CNSReport = (function () {
             .sort((a, b) => b.value - a.value);
     }
 
+    // ---------- wind, winter and practice margin (when on) -----------------
+    // The factors a planner switches on per plan. A report must never hide one that changed its numbers: the PDF
+    // prints them under "Simulation settings" (in words), the workbook adds a column per value to tblSettings.
+    function _factors() {
+        const S = window.CNSSettings;
+        if (!S || !S.loadAll || !S.practiceMargin) return {};
+        const w = S.loadAll().wind || {}, winter = S.winter(), pm = S.practiceMargin(), out = {};
+        const f = S.forecast ? S.forecast() : null;   // the weather of one day: `weather`, and nothing in the report is counted up to a year
+        if (f) out.weather = { valid: _utc(f.valid), run: _utc(f.run), source: f.source, height: f.altFt ? `${f.altFt.toLocaleString('en')} ft above the ground` : 'by aircraft, above the ground' };
+        else if (w.enabled && w.mode !== 'live' && +w.kt > 0) out.wind = { fromDeg: ((+w.fromDeg || 0) % 360 + 360) % 360, kt: +w.kt };
+        if (winter.on) out.winter = { chargeSlower: winter.chargeSlower, capacityLoss: winter.capacityLoss };
+        if (pm.on) out.practiceMargin = { pct: pm.pct, legMin: pm.legMin };
+        return out;
+    }
+    /** '2026-12-29T14:00Z' as '29 Dec 2026 14:00 UTC': a report is read anywhere. */
+    const _utc = (iso) => `${+iso.slice(8, 10)} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+iso.slice(5, 7) - 1]} ${iso.slice(0, 4)} ${iso.slice(11, 16)} UTC`;
+    const _pct = (v) => Math.round(v * 100) + ' %';
+    function _factorText(f) {
+        const out = {};
+        if (f.wind) out.wind = `${f.wind.kt} kt from ${String(Math.round(f.wind.fromDeg)).padStart(3, '0')}° true, the whole plan`;
+        if (f.weather) out.weather = `Forecast for ${f.weather.valid} (${f.weather.source}, run ${f.weather.run}) for the whole day. Cruise height ${f.weather.height}.`;
+        if (f.winter) out.winter = `Charging takes ${_pct(f.winter.chargeSlower)} longer · ${_pct(f.winter.capacityLoss)} of the battery not available`;
+        if (f.practiceMargin) out.practiceMargin = `${_pct(f.practiceMargin.pct)} more energy and ${f.practiceMargin.legMin} min more per leg`;
+        return out;
+    }
+
     // ---------- model settings snapshot (for the assumptions panel) --------
     function _modelSettings() {
         const S = window.CNSSettings;
         if (!S) return {};
-        const all = S.loadAll ? S.loadAll() : {};
+        const all = S.loadAll ? S.loadAll() : {}, w = all.wind || {}, f = _factors();
         const rp = all.routingPadding || {};
         const lr = all.landingReserve || {};
-        return {
+        return Object.assign({
             // CTOL keeps a state of charge, an eVTOL a final reserve in minutes at cruise (EASA Part-IAM, ruled 2026-11-18)
             landingReserve: lr.enabled ? `${Math.round((+lr.minLandingSoc || 0) * 100)} % SoC (conventional) · ${Math.max(5, +lr.evtolMinutes || 5)} min at cruise (eVTOL)` : false,
             chargeTarget: S.chargeTargetDefault ? S.chargeTargetDefault() : null,
@@ -290,7 +363,7 @@ window.CNSReport = (function () {
             sidStarPaddingKm: S.sidStarPaddingKm ? S.sidStarPaddingKm() : 0,
             alternateReserve: S.alternateReserveEnabled ? S.alternateReserveEnabled() : false,
             gridDemandFactor: S.gridDemandFactor ? S.gridDemandFactor() : 1,
-        };
+        }, _factorText(f), w.enabled && w.mode === 'live' && !f.weather ? { weather: 'No forecast was available: planned in still air' } : {});
     }
 
     // ---------- assemble + send --------------------------------------------
@@ -322,6 +395,9 @@ window.CNSReport = (function () {
             totalDailyKwh: airports.reduce((s, a) => s + a.dailyKwh, 0),
             peakKw: airports.reduce((m, a) => Math.max(m, a.peakKw), 0),
         };
+        // Expected traffic is counted apart: a visit is not a route.
+        const visits = relevantFlights.filter(t => t.visit);
+        if (visits.length) { totals.flightCount -= visits.length; totals.visitsPerDay = visits.filter(t => t.feasible !== false).reduce((s, t) => s + _flightsPerDay(t), 0); }
         return {
             generatedAt: new Date().toLocaleString('en-GB', {
                 year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit'
@@ -330,6 +406,8 @@ window.CNSReport = (function () {
             focusAirport,
             chargeRate: (window.CNSSettings && CNSSettings.chargeRate) ? CNSSettings.chargeRate() : 0.60,
             modelSettings: _modelSettings(),
+            modelFactors: _factors(),
+            ...(window.CNSWeather && CNSWeather.dayOnly(flights) ? { dayOnly: true } : {}),   // one day's weather: no figures per year
             loadCurvePoints: focusA ? focusA.loadCurvePoints : [],
             energyByType: focusA ? _energyByType(focusA.contribs) : [],
             totals,
@@ -338,7 +416,7 @@ window.CNSReport = (function () {
             chargers: _usedChargers(scopedRaw),
             flights: relevantFlights.map(t => ({
                 originName: t.originName, destName: t.destName, planeName: t.planeName,
-                tripType: t.tripType, multiLeg: !!t.multiLeg,
+                tripType: _typeOf(t), multiLeg: !!t.multiLeg,
             })),
             routes: _routesFromFlights(relevantFlights),
         };

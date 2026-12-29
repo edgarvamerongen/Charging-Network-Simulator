@@ -142,7 +142,9 @@ window.CNSRouting = (function () {
         // options.bothWays a leg must fit the LARGER of its two ends' divert reserves.
         // In the plan's wind (CNSSettings.windLeg) a leg needs its AIR km: ground km × TAS/GS for its course, plus the
         // arrival's divert reserve at the worst-case headwind (the divert's own direction isn't modelled). Still air: 1.
-        const wWorst = (window.CNSSettings && CNSSettings.windWorstFactor) ? CNSSettings.windWorstFactor(+plane.speed_kmh || 0) : 1;
+        // `at`: the forecast wind differs per place, so for one airport it is the wind there.
+        const worst = (at) => (window.CNSSettings && CNSSettings.windWorstFactor) ? CNSSettings.windWorstFactor(+plane.speed_kmh || 0, plane, at) : 1;
+        const wWorst = worst();
         // The divert is flown from the arrival to ITS alternate, so its air km scale with the wind on that course (a
         // tailwind helps, a headwind costs, a wind the aircraft can't make headway against rules the leg out). Only an
         // alternate whose position is unknown falls back to the worst case, a straight headwind.
@@ -156,15 +158,16 @@ window.CNSRouting = (function () {
             const rec = nb.ident != null ? apById.get(nb.ident) : null;
             const altId = nb.divertOverride || altOf(rec || nb).ident || altOf(nb).ident;
             const alt = altId ? apById.get(altId) : null;
-            const f = alt ? divertWindFactor(pb, { lat: +alt.latitude_deg, lon: +alt.longitude_deg }, plane).factor : wWorst;
+            const f = alt ? divertWindFactor(pb, { lat: +alt.latitude_deg, lon: +alt.longitude_deg }, plane).factor : worst(pb);
             dwCache.set(nb, f); return f;
         };
         const need = (pa, na, pb, nb, d) => { const ak = altReserveKm(nb); return d * windFactor(pa, pb, plane) + (ak > 0 ? ak * divertWind(pb, nb) : 0); };
         const legNeed = (pa, na, pb, nb, d) => options.bothWays ? Math.max(need(pa, na, pb, nb, d), need(pb, nb, pa, na, d)) : need(pa, na, pb, nb, d);
         // Caller may pass an explicit max straight-line leg (the planner's "available
         // range", already incl. reserve + routing padding, or a per-flight override).
+        const practice = (window.CNSSettings && CNSSettings.practiceMargin) ? CNSSettings.practiceMargin().factor : 1;
         const maxLeg = options.maxLegKm != null ? options.maxLegKm
-                     : rng * usable * (1 - options.reservePct) / route;
+                     : rng * usable * (1 - options.reservePct) / route / practice;
         if (maxLeg <= 0) return { stops: [], totalDistanceKm: 0, legCount: 0, error: 'Aircraft has no usable range.' };
 
         const O = { lat: origin.lat, lon: origin.lon };
@@ -175,8 +178,7 @@ window.CNSRouting = (function () {
         // Too far to search: any route needs at least ⌈direct · fBest / maxLeg⌉ legs (fBest: air km per ground km in the
         // most favourable wind, a straight tailwind; 1 in still air). Past maxStops + 1 legs there is nothing to find, so
         // say so now: with the world's ~48,000 airports a search across continents would never finish.
-        const wind = (window.CNSSettings && CNSSettings.loadAll) ? CNSSettings.loadAll().wind : null;
-        const fBest = (wind && wind.enabled && CNSSettings.windLeg) ? Math.min(1, CNSSettings.windLeg(((+wind.fromDeg || 0) + 180) % 360, +plane.speed_kmh || 0).factor || 1) : 1;
+        const fBest = (window.CNSSettings && CNSSettings.windBestFactor) ? CNSSettings.windBestFactor(+plane.speed_kmh || 0, plane) : 1;
         const minStops = Math.ceil(direct * fBest / maxLeg - 1e-9) - 1;
         if (minStops > options.maxStops) {
             return { stops: [], totalDistanceKm: 0, legCount: 0,
@@ -432,10 +434,12 @@ window.CNSRouting = (function () {
         const R = Math.PI / 180, la1 = +a.lat * R, la2 = +b.lat * R, dl = (+b.lon - +a.lon) * R;
         return (Math.atan2(Math.sin(dl) * Math.cos(la2), Math.cos(la1) * Math.sin(la2) - Math.sin(la1) * Math.cos(la2) * Math.cos(dl)) / R + 360) % 360;
     }
+    // Where a leg is flown, for a wind that differs per place (CNSSettings.windLeg's third argument).
+    const legAt = (a, b, plane) => ({ from: a, to: b, altM: CNSSettings.cruiseAltM ? CNSSettings.cruiseAltM(plane) : 0 });
     // Air km flown per ground km on a -> b in the plan's wind (CNSSettings.windLeg); 1 in still air.
     function windFactor(a, b, plane) {
         const S = window.CNSSettings;
-        return (S && S.windLeg && plane) ? S.windLeg(courseDeg(a, b), +plane.speed_kmh || 0).factor : 1;
+        return (S && S.windLeg && plane) ? S.windLeg(courseDeg(a, b), +plane.speed_kmh || 0, legAt(a, b, plane)).factor : 1;
     }
 
     /** The wind on a divert from `from` to its alternate `alt` ({lat, lon}): { factor (air km per ground km; Infinity
@@ -443,9 +447,12 @@ window.CNSRouting = (function () {
     function divertWindFactor(from, alt, plane) {
         const S = window.CNSSettings, course = courseDeg(from, alt);
         if (!(S && S.windLeg && plane)) return { factor: 1, ok: true, course };
-        const w = S.windLeg(course, +plane.speed_kmh || 0);
+        const w = S.windLeg(course, +plane.speed_kmh || 0, legAt(from, alt, plane));
         return { factor: w.ok ? w.factor : Infinity, ok: !!w.ok, course };
     }
 
-    return { planRoute, planChain, haversineKm, routedKm, courseDeg, windFactor, divertWindFactor };
+    // The settings are read once for a whole search: it asks for the wind on every leg it looks at.
+    const held = (fn) => (opts) => (window.CNSSettings && CNSSettings.hold ? CNSSettings.hold(() => fn(opts)) : fn(opts));
+
+    return { planRoute: held(planRoute), planChain: held(planChain), legAt, haversineKm, routedKm, courseDeg, windFactor, divertWindFactor };
 })();

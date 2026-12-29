@@ -52,7 +52,7 @@ window.CNSRangeGraph = (function () {
 
     function init(opts) {
         opts = opts || {};
-        _L = opts.L || window.L; _map = opts.map; _getReachKm = opts.getReachKm; _getAirports = opts.airports; _allowedFor = opts.allowedFor; _windAt = opts.windAt || null;   // windAt(courseDeg) → air km per ground km
+        _L = opts.L || window.L; _map = opts.map; _getReachKm = opts.getReachKm; _getAirports = opts.airports; _allowedFor = opts.allowedFor; _windAt = opts.windAt || null;   // windAt(courseDeg, from, to) → air km per ground km on that leg
         if (!_map || !_L) return;
         if (!_map.getPane(PANE)) {
             _map.createPane(PANE);
@@ -107,11 +107,12 @@ window.CNSRangeGraph = (function () {
 
         // faint dashed reach boundary. In wind the reach is AIR km: over the ground it is reachKm × GS/TAS per
         // bearing (short upwind, long downwind), so the ring becomes that shape; still air keeps the circle.
-        const F = { lat: hub[0], lon: hub[1] }, fAt = (c) => (_windAt ? _windAt(c) : 1);
-        const groundReach = (c) => reachKm / fAt(c);
+        // A forecast wind differs along the way, so how far it carries depends on how far one flies: a few rounds settle it.
+        const F = { lat: hub[0], lon: hub[1] }, fTo = (c, km) => { const p = _dest(F, c, km); return _windAt ? _windAt(c, F, { lat: p[0], lon: p[1] }) : 1; };
+        const groundReach = (c) => { let g = reachKm; for (let k = 0; k < 5; k++) { const next = reachKm / fTo(c, g); if (next === g) break; g = next; } return g; };
         const ringStyle = { color: NAVY, weight: 1.2, opacity: 0.30, dashArray: '5 6', fill: false, pane: PANE, interactive: false };
         let maxGround = reachKm;
-        const windy = !!_windAt && [0, 90, 180, 270].some((c) => Math.abs(fAt(c) - 1) > 1e-9);
+        const windy = !!_windAt && [0, 90, 180, 270].some((c) => Math.abs(fTo(c, reachKm) - 1) > 1e-9);
         if (windy) {
             const ring = [];
             for (let c = 0; c < 360; c += 5) { const g = groundReach(c); maxGround = Math.max(maxGround, g); ring.push(_dest(F, c, g)); }
@@ -126,7 +127,7 @@ window.CNSRangeGraph = (function () {
         // bigger fields win: large, medium, then small by longest runway, nearest first within a class.
         const view = _map.getBounds().pad(0.05), rank = (a) => RANK[a.type] ?? 2;
         const reach = airportsInRange(from, maxGround, airports)
-            .filter((r) => r.km <= groundReach(CNSRouting.courseDeg(F, { lat: +r.ap.latitude_deg, lon: +r.ap.longitude_deg })))
+            .filter((r) => { const to = { lat: +r.ap.latitude_deg, lon: +r.ap.longitude_deg }; return r.km <= reachKm / (_windAt ? _windAt(CNSRouting.courseDeg(F, to), F, to) : 1); })
             .filter((r) => allowed(r.ap) && view.contains([+r.ap.latitude_deg, +r.ap.longitude_deg]))
             .sort((a, b) => rank(a.ap) - rank(b.ap) || (rank(a.ap) === 2 ? longestRwy(b.ap) - longestRwy(a.ap) : 0) || a.km - b.km)
             .slice(0, SPOKE_MAX);

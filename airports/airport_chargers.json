@@ -34,7 +34,22 @@
       { "connector": "GB/T", "power_kw": 22, "label": "Mobile Charger" },
       { "connector": "GB/T", "power_kw": 22, "label": "Mobile Charger" },
       { "connector": "GB/T", "power_kw": 22, "label": "ROC Lelystad" }
-    ]
+    ],
+    "live": {
+      "provider": "tap",
+      "locations": [
+        {
+          "id": "loc_08d6dc6981c04dea8b3ff7cac5e83193",
+          "name": "GA Terminal",
+          "use": "other",
+          "chargers": {
+            "Lelystad_1": { "label": "Plug 1", "use": "aircraft" },
+            "Lelystad_2": { "label": "Plug 2", "use": "aircraft" },
+            "Lelystad_3": { "label": "GSE Charger", "use": "ground" }
+          }
+        }
+      ]
+    }
   },
   "EHTE": {
     "name": "Teuge",
@@ -74,6 +89,25 @@
     "status": "construction",
     "plugs": [
       { "connector": "GB/T", "power_kw": 22, "label": "Mobile Aircraft Charger" }
-    ]
+    ],
+    "live": {
+      "provider": "tap",
+      "locations": [
+        {
+          "id": "loc_f27432c48e27472983022c64e6d068ca",
+          "name": "Hangar 5",
+          "use": "car",
+          "connector": "AC",
+          "chargers": {
+            "zpr302108": { "label": "ZPR302108" },
+            "zpr302109": { "label": "ZPR302109" },
+            "zpr302530": { "label": "ZPR302530" },
+            "zpr302728": { "label": "ZPR302728" },
+            "zpr303189": { "label": "ZPR303189" },
+            "zpr303210": { "label": "ZPR303210" }
+          }
+        }
+      ]
+    }
   }
 }

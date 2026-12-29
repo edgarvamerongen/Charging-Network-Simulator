@@ -4,6 +4,7 @@ Auth env is set BEFORE importing app, like tests/test_auth.py.
 """
 import os
 import unittest
+from unittest import mock
 
 os.environ.setdefault('CNS_APP_PASSWORD', 'test-secret-pw')
 os.environ.setdefault('CNS_SECRET_KEY', 'unit-test-fixed-key')
@@ -45,6 +46,16 @@ class V2ShellTestCase(unittest.TestCase):
     def test_phones_still_go_to_mobile(self):
         r = self.client.get('/', headers={'User-Agent': 'iPhone Mobile Safari'})
         self.assertEqual(r.headers['Location'], '/m/')
+
+    def test_mobile_opens_with_an_aircraft_without_a_battery(self):
+        # hybrids that never charge carry no battery_kwh in the catalog; the aircraft list used to 500 on them
+        planes = [{'id': 'hyb', 'name': 'Hybrid'}, {'id': 'b', 'name': 'Beta', 'battery_kwh': 225}]
+        with mock.patch.object(cns_app.simulator, 'planes', planes), mock.patch.object(cns_app.simulator, 'maybe_reload_planes'):
+            r = self.client.get('/m/')
+        html = r.get_data(as_text=True)
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('>Hybrid — no battery</option>', html)
+        self.assertIn('>Beta — 225 kWh</option>', html)
 
     def test_classic_shell_is_not_served(self):
         self.assertEqual(self.client.get('/classic').status_code, 404)

@@ -325,6 +325,8 @@ window.CNSGL = (function () {
       this._popup = new maplibregl.Popup({ closeButton: false, maxWidth: 'none', offset: [off[0], off[1] - 6], className: 'cnsgl-popup' }).setLngLat([ll.lng, ll.lat]).setHTML(html).addTo(this.ml);
       return this._popup;
     }
+    /** Place the open popup again after its content changed in place (it may have grown past the map's edge). */
+    updatePopup() { if (this._popup) this._popup.setLngLat(this._popup.getLngLat()); return this; }
     closePopup() { if (this._popup) { this._popup.remove(); this._popup = null; } return this; }
     /** Everything drawn, for the tests: { pane, kind, latlngs, opacity, weight, radius }. */
     drawn() { const out = []; this.eachLayer(l => { const kind = l instanceof Marker ? 'marker' : l instanceof CircleMarker ? 'circleMarker' : l instanceof Circle ? 'circle' : l instanceof Polygon ? 'polygon' : 'polyline';

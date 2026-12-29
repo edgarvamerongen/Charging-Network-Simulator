@@ -201,7 +201,7 @@
             <div class="m-field">
                 <label>Aircraft</label>
                 <select id="mPlane">
-                    {% for p in planes %}<option value="{{ p.id }}">{{ p.name }} — {{ p.battery_kwh|round|int }} kWh</option>{% endfor %}
+                    {% for p in planes %}<option value="{{ p.id }}">{{ p.name }} — {% if p.battery_kwh %}{{ p.battery_kwh|round|int }} kWh{% else %}no battery{% endif %}</option>{% endfor %}
                 </select>
             </div>
             <div class="m-field">

@@ -561,7 +561,7 @@
             : (isRetour ? (data.leg_energy_kwh || 0) * 2 : (data.leg_energy_kwh || 0));
         const flightMin = isMulti
             ? (data.total_flight_time_h || 0) * 60
-            : (isRetour ? (data.flight_time_h || 0) * 60 * 2 : (data.flight_time_h || 0) * 60);
+            : (data.flight_time_h || 0) * 60;      // the whole trip already, the way back included
         const chargeMin = isMulti
             ? (data.total_charge_time_min || 0)
             : (data.charge_time_min || 0);

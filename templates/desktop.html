@@ -27,6 +27,7 @@
 <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
 <symbol id="i-grip" viewBox="0 0 24 24"><path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01" stroke-width="3" stroke-linecap="round"/></symbol>
 <symbol id="i-wind" viewBox="0 0 24 24"><path d="M5 8h8.5a2.5 2.5 0 1 0-2.5-2.5"/><path d="M3 12h15.5a2.5 2.5 0 1 1-2.5 2.5"/><path d="M4 16h5"/></symbol>
+<symbol id="i-winter" viewBox="0 0 24 24"><path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/><path d="M9.6 4.6 12 7l2.4-2.4M9.6 19.4 12 17l2.4 2.4M4 11l3.3-.9-.9-3.3M20 13l-3.3.9.9 3.3M20 11l-3.3-.9.9-3.3M4 13l3.3.9-.9 3.3"/></symbol>
 <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></symbol>
 <symbol id="i-dl" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M4 20h16"/></symbol>
 <symbol id="i-plane" viewBox="0 0 24 24"><path d="M10.5 13.5 3 11l1-2 6 1 5-5 2 1-3 5 4 5-1 2-5-3-4 4-1-1z"/></symbol>
@@ -42,13 +43,30 @@
   <div class="search" id="cmdkWrap"><svg class="ic"><use href="#i-search"/></svg><input id="cmdkIn" placeholder="Airports, aircraft, actions" aria-label="Search airports, aircraft or actions" autocomplete="off" spellcheck="false"><span class="kbd" id="kbdHint" title="Search and commands">⌘K</span>
     <div class="cmdk" id="cmdk" hidden><div class="cmdk-list" id="cmdkList" role="listbox" aria-label="Results"></div><div class="cmdk-foot"><span>↑↓ move</span><span>↵ run</span><span>esc close</span></div></div></div>
   <button class="tb model" id="setBtn" title="Model settings">Model: <b id="modelState">default</b></button>
-  <div style="position:relative"><button class="tb wind" id="windBtn" title="Wind for the whole plan"><svg class="ic"><use href="#i-wind"/></svg>Wind <b id="windState">off</b></button>
-    <div class="dd wdd" id="windDd"><div class="h">Wind</div>
-      <label class="won"><input type="checkbox" id="windOn"> Apply a wind to the whole plan</label>
-      <div class="wrow"><svg class="rose" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18"/><text x="20" y="8">N</text><g id="windRose"><path d="M20 30V11M20 11l-4 5M20 11l4 5"/></g></svg>
+  <div style="position:relative"><button class="tb wind" id="windBtn" title="Weather for the whole plan" aria-expanded="false" aria-controls="windDd"><svg class="ic"><use href="#i-wind"/></svg>Weather <b id="windState">off</b></button>
+    <div class="dd wdd" id="windDd"><div class="h">Weather</div>
+      <div class="seg sm" id="wxMode" role="group" aria-label="Weather"><button type="button" data-wx-mode="off">Off</button><button type="button" data-wx-mode="hand">By hand</button><button type="button" data-wx-mode="live">Forecast</button></div>
+      <p class="hint" id="wxOff">Still air for the whole plan.</p>
+      <div id="wxHand" hidden><div class="wrow"><svg class="rose" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18"/><text x="20" y="8">N</text><g id="windRose"><path d="M20 30V11M20 11l-4 5M20 11l4 5"/></g></svg>
         <div class="wsl"><label>From <b id="windDirV" class="num"></b><input type="range" id="windDir" min="0" max="350" step="10"></label>
         <label>Speed <b id="windKtV" class="num"></b><input type="range" id="windKt" min="5" max="50" step="5"></label></div></div>
-      <p class="hint">Direction it blows from (°T) and speed, as forecasts give it. Aircraft hold their cruise airspeed: legs into the wind take longer and use more energy.</p></div></div>
+      <p class="hint">Direction it blows from (°T) and speed, as forecasts give it. Aircraft hold their cruise airspeed: legs into the wind take longer and use more energy.</p></div>
+      <div id="wxLive" hidden>
+        <div class="seg sm" id="wxDay" role="group" aria-label="Day"><button type="button" data-wx-day="0">Today</button><button type="button" data-wx-day="1">Tomorrow</button><button type="button" data-wx-day="2"></button></div>
+        <div class="wx-f"><label for="wxHour">Hour</label><select class="sel num" id="wxHour"></select></div>
+        <div class="wx-f"><label for="wxAlt">Cruise height above ground</label><span class="glim"><input type="number" id="wxAlt" min="100" max="40000" step="100" placeholder="by aircraft" aria-describedby="wxAltH"><small>ft</small></span></div>
+        <div class="wx-by num"><span id="wxAltBy"></span><button type="button" class="lnk" id="wxAltBack" hidden>Back to by aircraft</button></div>
+        <p class="hint" id="wxAltH">Every leg flies in the wind that is forecast there at this height. The wind is usually stronger higher up, so the height matters.</p>
+        <div id="wxStatus" role="status"></div>
+        <p class="hint">A forecast is typically within about 4 kt of the real wind, sometimes 7.</p>
+        <p class="hint" id="wxSource"></p></div></div></div>
+  <div style="position:relative"><button class="tb wind" id="winterBtn" title="Winter day for the whole plan" aria-expanded="false" aria-controls="winterDd"><svg class="ic"><use href="#i-winter"/></svg>Winter <b id="winterState">off</b></button>
+    <div class="dd wdd" id="winterDd"><div class="h">Winter</div>
+      <label class="won"><input type="checkbox" id="winterOn"> Apply a winter day to the whole plan</label>
+      <div class="wsl"><label>Charging takes <b id="winterSlowV" class="num"></b><input type="range" id="winterSlow" min="0" max="150" step="10" aria-describedby="winterSlowH"></label>
+        <p class="hint" id="winterSlowH">A cold battery accepts less power. Operators report about 1.5 hours for what takes 1 hour in mild weather.</p>
+        <label>Battery not available <b id="winterLossV" class="num"></b><input type="range" id="winterLoss" min="0" max="30" step="5" aria-describedby="winterLossH"></label>
+        <p class="hint" id="winterLossH">About 10 % for an aircraft parked outside around 0&nbsp;°C. From a heated hangar it is near 0 %: 13 measured flights showed no clear effect.</p></div></div></div>
   <div style="position:relative"><button class="tb" id="mapBtn"><svg class="ic"><use href="#i-layers"/></svg>Map</button>
     <div class="dd" id="mapDd"><div class="h">Basemap</div>
       <button data-base="light" class="on">Light</button><button data-base="street">Street</button><button data-base="sat">Satellite</button>
@@ -69,9 +87,14 @@
   <div style="position:relative"><button class="tb" id="shareBtn"><svg class="ic"><use href="#i-share"/></svg>Share</button>
     <div class="dd" id="shareDd"><button data-exp="share">Link to this route</button><button data-exp="build">Link to the network build</button></div></div>
   <div style="position:relative"><button class="tb" id="expBtn"><svg class="ic"><use href="#i-dl"/></svg>Export</button>
-    <div class="dd" id="expDd"><button data-exp="pdf">Advisory report (PDF)</button><button data-exp="xlsx">Demand workbook (XLSX)</button></div></div>
+    <div class="dd" id="expDd"><button data-exp="pdf">Advisory report (PDF)</button><button data-exp="xlsx">Demand workbook (XLSX)</button>
+      <hr><div class="h">Flight planning apps</div><p class="hint" id="navRoute">Plan a route first.</p>
+      <button data-exp="gpx" aria-describedby="navRoute" title="SkyDemon on a PC: Route, Open. On a tablet or phone: share the file to SkyDemon." disabled>Route for SkyDemon (GPX)</button>
+      <button data-exp="fpl" aria-describedby="navRoute" title="Send the file to your device by AirDrop or email and open it in ForeFlight." disabled>Route for ForeFlight or Garmin (FPL)</button>
+      <button data-exp="chargers-gpx" title="In SkyDemon: Waypoints library, Import.">Charging airports (GPX) <small>SkyDemon</small></button>
+      <button data-exp="chargers-kml" title="Open the file in ForeFlight and choose User Waypoints. Google Earth reads it too.">Charging airports (KML) <small>ForeFlight</small></button></div></div>
   <div style="position:relative"><button class="tb" id="helpBtn"><svg class="ic"><use href="#i-help"/></svg>Help</button>
-    <div class="dd" id="helpDd"><button id="tourBtn">Take the tour</button><a href="/static/NRG2fly_onepager.pdf" target="_blank" rel="noopener">NRG2FLY one-pager</a></div></div>
+    <div class="dd" id="helpDd"><button id="tourBtn">Take the tour</button><a href="/catalog" target="_blank" rel="noopener">Aircraft catalogue</a><a href="/static/NRG2fly_onepager.pdf" target="_blank" rel="noopener">NRG2FLY one-pager</a></div></div>
 </header>
 
 <div id="map"></div>
@@ -100,12 +123,14 @@ window.CNS_DATA = {
 <script src="/static/state.js?v={{ asset_version }}"></script>
 <script src="/static/units.js?v={{ asset_version }}"></script>
 <script src="/static/settings.js?v={{ asset_version }}"></script>
+<script src="/static/weather.js?v={{ asset_version }}"></script>
 <script src="/static/chargers.js?v={{ asset_version }}"></script>
 <script src="/static/demand.js?v={{ asset_version }}"></script>
 <script src="/static/routing.js?v={{ asset_version }}"></script>
 <script src="/static/flight-model.js?v={{ asset_version }}"></script>
 <script src="/static/recompute.js?v={{ asset_version }}"></script>
 <script src="/static/charging.js?v={{ asset_version }}"></script>
+<script src="/static/tariff.js?v={{ asset_version }}"></script>
 <script src="/static/scheduler.js?v={{ asset_version }}"></script>
 <script src="/static/animation.js?v={{ asset_version }}"></script>
 <script src="/static/report.js?v={{ asset_version }}"></script>
@@ -116,20 +141,27 @@ window.CNS_DATA = {
 <script src="/static/range-graph.js?v={{ asset_version }}"></script>
 <script src="/static/runway.js?v={{ asset_version }}"></script>
 <script src="/static/divert-edit.js?v={{ asset_version }}"></script>
+<script src="/static/navfiles.js?v={{ asset_version }}"></script>
 <script src="/static/ui/app.js?v={{ asset_version }}"></script>
 <script src="/static/ui/soc.js?v={{ asset_version }}"></script>
 <script src="/static/ui/gl.js?v={{ asset_version }}"></script>
+<script src="/static/ui/live.js?v={{ asset_version }}"></script>
 <script src="/static/ui/map.js?v={{ asset_version }}"></script>
 <script src="/static/ui/planner.js?v={{ asset_version }}"></script>
 <script src="/static/ui/plan.js?v={{ asset_version }}"></script>
 <script src="/static/ui/waypoints.js?v={{ asset_version }}"></script>
 <script src="/static/ui/share.js?v={{ asset_version }}"></script>
+<script src="/static/ui/windows.js?v={{ asset_version }}"></script>
 <script src="/static/ui/network.js?v={{ asset_version }}"></script>
+<script src="/static/ui/visits.js?v={{ asset_version }}"></script>
 <script src="/static/ui/timeline.js?v={{ asset_version }}"></script>
 <script src="/static/ui/palette.js?v={{ asset_version }}"></script>
+<script src="/static/ui/weather.js?v={{ asset_version }}"></script>
 <script src="/static/ui/wind.js?v={{ asset_version }}"></script>
+<script src="/static/ui/winter.js?v={{ asset_version }}"></script>
 <script src="/static/ui/settings.js?v={{ asset_version }}"></script>
 <script src="/static/ui/report.js?v={{ asset_version }}"></script>
+<script src="/static/ui/navexport.js?v={{ asset_version }}"></script>
 <script src="https://cdn.jsdelivr.net/npm/driver.js@1.3.1/dist/driver.js.iife.js"></script>
 <script src="/static/ui/tour.js?v={{ asset_version }}"></script>
 <script src="/static/ui/proto.js?v={{ asset_version }}"></script>

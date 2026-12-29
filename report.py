@@ -36,7 +36,7 @@ from staticmap import StaticMap, Line, CircleMarker
 # economics.py so the PDF and XLSX exports never disagree.
 from economics import (DAY_START_MIN as DAY_START, DAY_END_MIN as DAY_END,
                        REALISATION_LOW, REALISATION_HIGH, PROCUREMENT_EUR_PER_KWH, OPERATING_DAYS_PER_YEAR,
-                       fmt_clock as _fmt_clock)
+                       fmt_clock as _fmt_clock, time_windows, average_price)
 
 # House palette for the energy-mix donut (muted base + accents).
 _DONUT_PALETTE = ['#2563eb', '#F0892B', '#10b981', '#6f42c1', '#0ea5e9',
@@ -370,13 +370,25 @@ _PHASE_COLOR = {
     'fly':          _C_BLUE,
     'charge':       _C_GREEN,
     'elsewhere':    '#9bd3ad',          # off-airport charge phases
-    'wait':         'url(#wait-stripe)',
-    'waitElsewhere': 'url(#queue-stripe)',
+    'wait':          '#F0892B',         # flat: WeasyPrint draws nothing for an SVG pattern, and a wait read as a gap
+    'waitElsewhere': '#cbd5e1',
 }
 
 def _truncate(s, n):
     s = s or ''
     return s if len(s) <= n else s[:n - 1].rstrip() + '…'
+
+def _longest_wait(rotations):
+    """The longest wait for a charger at this airport as h:mm, or '' when nobody waits more than a quarter of an hour."""
+    mins = [p['dur'] for r in rotations for inst in r.get('instances', []) for p in inst.get('phases', [])
+            if p.get('kind') == 'wait' and _is_num(p.get('dur'))]
+    m = round(max(mins, default=0))
+    return f'{m // 60}:{m % 60:02d}' if m > 15 else ''
+
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
 
 def _gantt_svg(rotations, last_hour=23):
     """Render an airport's rotation lanes as a vector Gantt chart.
@@ -404,13 +416,6 @@ def _gantt_svg(rotations, last_hour=23):
     out = [f'<svg class="gantt" viewBox="0 0 {_GANTT_W} {h}" '
            f'preserveAspectRatio="xMinYMin meet" xmlns="http://www.w3.org/2000/svg" '
            f'font-family="Inter, sans-serif">']
-    # stripe patterns for waits (here = amber, elsewhere = grey)
-    out.append('<defs>'
-               '<pattern id="wait-stripe" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)">'
-               '<rect width="6" height="6" fill="#fde9cf"/><rect width="3" height="6" fill="#F0892B"/></pattern>'
-               '<pattern id="queue-stripe" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)">'
-               '<rect width="6" height="6" fill="#eef2f6"/><rect width="3" height="6" fill="#cbd5e1"/></pattern>'
-               '</defs>')
     # hour axis
     for hr in range(7, last_hour + 1):
         x = px(hr * 60)
@@ -446,12 +451,13 @@ def _gantt_svg(rotations, last_hour=23):
                 start_clock = inst['start'] + p['start']
                 if start_clock + p['dur'] < DAY_START or start_clock > last_hour * 60:
                     continue
-                x = px(start_clock)
-                w = width_px(p['dur'])
+                x = px(max(start_clock, DAY_START))   # a visit can be in the air before the chart starts
+                w = width_px(min(p['dur'], start_clock + p['dur'] - DAY_START))
                 kind = p.get('kind', 'fly')
                 color = _PHASE_COLOR.get(kind, _C_MUTED)
                 tooltip = _xml_escape(p.get('label', ''))
-                out.append(f'<rect x="{x:.1f}" y="{y + 9}" width="{w:.1f}" height="{_GANTT_LANE_H - 18}" '
+                inset = 16 if kind.startswith('wait') else 9     # a wait is a thin line between the flight and its charge
+                out.append(f'<rect x="{x:.1f}" y="{y + inset}" width="{w:.1f}" height="{_GANTT_LANE_H - 2 * inset}" '
                            f'fill="{color}" rx="2"><title>{tooltip}</title></rect>')
 
     out.append('</svg>')
@@ -460,7 +466,7 @@ def _gantt_svg(rotations, last_hour=23):
 
 # ---------- Network map ------------------------------------------------------
 
-def _network_map_png(routes, airports, width=900, height=520):
+def _network_map_png(routes, airports, width=900, height=520, zoom=None):
     """Render a static OSM map with all routes + airport markers.
     Returns PNG bytes, or b'' if anything fails (so the report still generates).
     """
@@ -493,7 +499,7 @@ def _network_map_png(routes, airports, width=900, height=520):
         m.add_marker(CircleMarker((lon, lat), color, 8))
 
     try:
-        img = m.render()
+        img = m.render(zoom=zoom)
         buf = io.BytesIO()
         img.save(buf, format='PNG', optimize=True)
         return buf.getvalue()
@@ -904,7 +910,9 @@ def generate_pdf(payload, css_url, request_root):
     # per-airport Gantts + derived bits
     for a in airports:
         a['gantt_svg'] = _gantt_svg(a.get('rotations') or [])
+        a['longestWait'] = _longest_wait(a.get('rotations') or [])
         a['latestEndClock'] = _fmt_clock(float(a.get('latestEnd') or DAY_END))
+        a['visits'] = [c for c in (a.get('contribs') or []) if c.get('tripType') == 'visit']   # expected traffic
         a['chargerCount'] = sum(int(c.get('count') or 1) for c in (a.get('chargers') or []))
         a['installedKw'] = sum(float(c.get('power_kw') or 0) * int(c.get('count') or 1)
                                for c in (a.get('chargers') or []))
@@ -958,7 +966,8 @@ def generate_pdf(payload, css_url, request_root):
             elif role == 'terminal':
                 cur['role'] = 'terminal'
     map_airports = list(pts.values())
-    map_png = _network_map_png(routes, map_airports)
+    # Expected traffic at one airport is a single point: show the region, not the runway.
+    map_png = _network_map_png(routes, map_airports, zoom=10 if 'visitsPerDay' in totals and len(map_airports) == 1 else None)
     map_data_uri = _png_data_uri(map_png) if map_png else ''
 
     # logo
@@ -979,25 +988,45 @@ def generate_pdf(payload, css_url, request_root):
 
     # Revenue & cost scenario (clearly-labelled, tunable — see module constants).
     daily_kwh = float(totals.get('totalDailyKwh') or 0)
-    annual_kwh = daily_kwh * OPERATING_DAYS_PER_YEAR
-    margin_rate = charge_rate - PROCUREMENT_EUR_PER_KWH
+    # In the forecast wind of one day (CNSWeather.dayOnly) the same table stands per day: a windy Tuesday is not a year.
+    day_only = payload.get('dayOnly') is True
+    annual_kwh = daily_kwh * (1 if day_only else OPERATING_DAYS_PER_YEAR)
+    # Time windows with their own price: the airports' average prices, weighted by their energy, take the
+    # tariff's place below. Without any the tariff is the price, as it is typed.
+    for a in airports:
+        a['time_windows'] = time_windows(a, charge_rate)
+        a['price'] = average_price(a['time_windows'], charge_rate)
+    windowed = any(w['own'] is not None for a in airports for w in a['time_windows'] or [])
+    kwh_all = sum(float(a.get('dailyKwh') or 0) for a in airports)
+    price = sum(float(a.get('dailyKwh') or 0) * a['price'] for a in airports) / kwh_all if windowed and kwh_all else charge_rate
+    margin_rate = price - PROCUREMENT_EUR_PER_KWH
     scenario = {
-        'tariff': charge_rate,
+        'tariff': price,
+        'windowed': windowed,
         'procurement': PROCUREMENT_EUR_PER_KWH,
         'realisation_low': REALISATION_LOW,
         'realisation_high': REALISATION_HIGH,
         'daily_kwh': daily_kwh,
         'annual_kwh': annual_kwh,
         'operating_days': OPERATING_DAYS_PER_YEAR,
+        'day_only': day_only,
         'annual_mwh': annual_kwh / 1000.0,
-        'gross_rev_year': charge_rate * annual_kwh,
-        'rev_year_low': charge_rate * annual_kwh * REALISATION_LOW,
-        'rev_year_high': charge_rate * annual_kwh * REALISATION_HIGH,
+        'gross_rev_year': price * annual_kwh,
+        'rev_year_low': price * annual_kwh * REALISATION_LOW,
+        'rev_year_high': price * annual_kwh * REALISATION_HIGH,
         'energy_cost_year': PROCUREMENT_EUR_PER_KWH * annual_kwh,
         'margin_year_low': margin_rate * annual_kwh * REALISATION_LOW,
         'margin_year_high': margin_rate * annual_kwh * REALISATION_HIGH,
     }
     model_settings = payload.get('modelSettings') or {}
+    # The factors switched on for this plan (CNSReport._factors), named in the disclaimer; unknown keys are ignored.
+    factors = payload.get('modelFactors')
+    factors = factors if isinstance(factors, dict) else {}
+    weather = factors.get('weather') if isinstance(factors.get('weather'), dict) else {}
+    scenario['weather'] = str(weather.get('valid') or 'one day')[:40]
+    named = [label for key, label in (('wind', 'the wind'), ('weather', 'the forecast wind of one day'), ('winter', 'a winter day'),
+                                      ('practiceMargin', 'a practice margin')) if factors.get(key)]
+    model_factors = ' and '.join(filter(None, [', '.join(named[:-1]), *named[-1:]]))
 
     # Bonus: airport cover photo (graceful — '' hides the band).
     photo = _airport_photo((focus or {}).get('ident'),
@@ -1013,6 +1042,8 @@ def generate_pdf(payload, css_url, request_root):
     env.filters['fmt_money'] = _fmt_money      # € with thousands sep
     html_str = env.get_template('report.html').render(
         totals=totals,
+        has_visits='visitsPerDay' in totals,   # expected traffic, counted apart from the routes
+        visits_per_day=f"{float(totals.get('visitsPerDay') or 0):.1f}".removesuffix('.0'),
         airports=airports,
         planes=planes,
         chargers=chargers,
@@ -1026,6 +1057,7 @@ def generate_pdf(payload, css_url, request_root):
         charge_rate=charge_rate,
         scenario=scenario,
         model_settings=model_settings,
+        model_factors=model_factors,
         airport_photo=photo.get('uri'),
         airport_photo_credit=photo.get('credit'),
     )

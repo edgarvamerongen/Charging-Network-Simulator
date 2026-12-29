@@ -32,6 +32,10 @@
  *   sidStarPadding     — fixed km added to EACH leg for SID/STAR terminal track
  *                        miles. Additive, on top of routingPadding; opt-in (off
  *                        by default so it doesn't double-count with the above).
+ *   practiceMargin     — what measured flights use on top of the model: `pct` more energy and
+ *                        `legMin` more minutes on every leg (not on training circuits).
+ *   winter             — a winter day: a charge takes `chargeSlower` longer and `capacityLoss`
+ *                        of the battery is not available in flight. Own control in the topbar.
  *
  * Per-aircraft overrides:
  *   plane.min_landing_soc — if present in the catalog (planes.json), takes
@@ -67,28 +71,71 @@ window.CNSSettings = (function () {
         chargeTarget:      { enabled: true,  value: 0.80 },           // 0..1 — default SoC every aircraft charges to (per-airport target overrides)
         chargeRate:        { value: 0.60 },
         smartCharging:     { enabled: true },                         // dynamic load balancing: where an airport has a grid limit (cfg gridLimitKw), the charges there share it (own control in the demand timeline)
-        wind:              { enabled: false, fromDeg: 270, kt: 20 },  // one wind for the whole plan: direction it blows FROM (°T) and speed (kt), as forecasts give it                           // €/kWh — charging price for the result panel's potential-revenue figure (the Model-settings €/kWh field edits this same value)
+        wind:              { enabled: false, fromDeg: 270, kt: 20 },  // one wind for the whole plan: direction it blows FROM (°T) and speed (kt), as forecasts give it. With mode 'live' (absent = this typed wind) the forecast instead: see forecast()                           // €/kWh — charging price for the result panel's potential-revenue figure (the Model-settings €/kWh field edits this same value)
+        // Evidence: "International Test Arena Demonstration Programme, Final Report" (Avinor, 2026), Table 3: 13 flights of
+        // an electric CTOL aircraft between Stavanger and Bergen, Sept 2025 - Jan 2026, averaging 178.7 km flown, 108.5 kWh and
+        // 53.2 min. This engine gives 94.9 kWh and 42.9 min for that distance: 1.14 x the energy, about 10 min more per leg.
+        // One route, one aircraft. The track was also 12 % longer than the direct line: that is routingPadding, not this.
+        practiceMargin:    { enabled: false, pct: 0.15, legMin: 10 },
+        // chargeSlower: operators report about 1.5 hours for a charge that takes 1 hour in mild weather. capacityLoss: an
+        // aircraft parked outside around 0 °C. Li-ion cells at 0 °C deliver 92 % of their 25 °C capacity at a gentle 0.2C (BAK
+        // N21700CG-50E technical report, 2022) and about 85 % at 0.5C, the rate of a cruise (4.25 of 5 Ah: Wang et al., "Cold
+        // Ageing of NMC811 Lithium-ion Batteries", Energies 14, 2021, 4724); an electric trainer's battery at 8-10 °C emptied
+        // 5-10 % faster than in spring (University of Waterloo, "Frosty mornings and electric aircraft performance").
+        // The 13 flights above left a heated hangar and show no clear effect of the cold: then this is near 0.
+        winter:            { enabled: false, chargeSlower: 0.5, capacityLoss: 0.10 },
     });
 
     // Cloned so call sites can't mutate the frozen defaults via the returned object.
     const _clone = (o) => structuredClone(o);
 
-    function loadAll() {
-        const stored = CNSState.getJSON(KEY, null);
-        if (!stored || typeof stored !== 'object') return _clone(DEFAULTS);
+    // The stored settings over the defaults, parsed once and kept until the stored text changes: planning a day asks for
+    // them tens of thousands of times. The object is shared: the accessors below read it, nobody writes to it.
+    let _seen = { raw: undefined, all: null };
+    function _read() {
+        const raw = CNSState.getRaw ? CNSState.getRaw(KEY) : undefined;
+        if (raw !== undefined && _seen.all && _seen.raw === raw) return _seen.all;
+        const stored = CNSState.getJSON(KEY, null), out = _clone(DEFAULTS);
         // Merge to fill in any new keys we've added since the user last saved.
-        const out = _clone(DEFAULTS);
-        Object.keys(out).forEach(k => {
+        if (stored && typeof stored === 'object') Object.keys(out).forEach(k => {
             if (stored[k] && typeof stored[k] === 'object') Object.assign(out[k], stored[k]);
         });
+        _seen = { raw, all: out };
         return out;
     }
 
-    function save(patch) {
-        const cur = loadAll();
+    let _tmp = null, _tmpAll = null;   // the temporary patch while whatIf() runs, and the settings with it
+    let _held = null;                  // the settings while hold() runs
+    /** The settings in force right now (shared, read only): the stored ones, or those of a running whatIf(). */
+    const _now = () => _held || _tmpAll || _read();
+    /** A copy of the settings in force, for call sites outside this file. */
+    function loadAll() { return _clone(_now()); }
+    /** Run `fn` as if `patch` were saved: nothing is stored and no subscriber hears of it (the practice band is the
+     *  engine under a temporary setting). `fn` must be synchronous. */
+    function whatIf(patch, fn) {
+        const keep = [_tmp, _tmpAll, _held], next = _clone(_tmp || {}), all = _clone(_now());
+        Object.keys(patch || {}).forEach(k => { next[k] = Object.assign({}, next[k], patch[k]); if (all[k]) Object.assign(all[k], patch[k]); });
+        _tmp = next; _tmpAll = all; _held = null;
+        try { return fn(); } finally { [_tmp, _tmpAll, _held] = keep; }
+    }
+    /** Run `fn` with the settings read once: a day's simulation does not go back to storage for every charge step.
+     *  `fn` must be synchronous and must not change the settings. */
+    function hold(fn) {
+        if (_held) return fn();
+        _held = _now();
+        try { return fn(); } finally { _held = null; }
+    }
+    /** What a cache of computed results has to key on: the stored settings plus any whatIf patch. */
+    const stamp = () => (localStorage.getItem(KEY) || '') + (_tmp ? '¦' + JSON.stringify(_tmp) : '');
+
+    /** Store `patch` over the settings, or with `fresh` over the defaults: opening a link must not leave the reader's own
+     *  winter day or wind in the sender's figures. A `fresh` save that changes nothing stores nothing and tells nobody. */
+    function save(patch, fresh) {
+        const cur = _clone(fresh ? DEFAULTS : _read());
         Object.keys(patch || {}).forEach(k => {
             if (cur[k]) Object.assign(cur[k], patch[k]);
         });
+        if (fresh && JSON.stringify(cur) === JSON.stringify(_read())) return cur;
         CNSState.setJSON(KEY, cur);
         _fire(cur);
         return cur;
@@ -109,6 +156,29 @@ window.CNSSettings = (function () {
     // aircraft's REGIME or published-range convention is identity for that plane.
     // No switches — the profile's OEM data decides (ruled 2026-07-29).
     const _isVfr = (p) => String((p && p.regime) || '').toUpperCase() === 'VFR';
+    /** A stored number inside [lo, hi]; the default when it is none (a hand-edited save or share link). 0 counts. */
+    const _in = (v, lo, hi, dflt) => { const n = (v == null || v === '') ? NaN : +v; return isFinite(n) ? Math.max(lo, Math.min(hi, n)) : dflt; };
+
+    /** The practice margin in force: `factor` times the energy and `legMin` more minutes per leg. Identity when off.
+     *  CNSFlight applies it (legEnergyKwh, maxFlownLegKm, simulateTrip); everything else follows from there. */
+    function practiceMargin() {
+        const s = _now().practiceMargin, d = DEFAULTS.practiceMargin;
+        if (!s.enabled) return { on: false, pct: 0, legMin: 0, factor: 1 };
+        const pct = _in(s.pct, 0, 0.5, d.pct);
+        return { on: true, pct, legMin: _in(s.legMin, 0, 60, d.legMin), factor: 1 + pct };
+    }
+
+    /** The winter day in force: how much longer a charge takes and which share of the battery is not available. */
+    function winter() {
+        const s = _now().winter, d = DEFAULTS.winter;
+        if (!s.enabled) return { on: false, chargeSlower: 0, capacityLoss: 0 };
+        return { on: true, chargeSlower: _in(s.chargeSlower, 0, 2, d.chargeSlower), capacityLoss: _in(s.capacityLoss, 0, 0.5, d.capacityLoss) };
+    }
+    /** The share of THIS aircraft's battery the cold makes unavailable (0 without a battery in the catalog). */
+    function coldFraction(plane) {
+        if (plane && !(+plane.battery_kwh > 0)) return 0;
+        return winter().capacityLoss;
+    }
 
     /** Fraction of nameplate battery available per leg. 1.0 when the reserve
      *  toggle is off. When on: (max takeoff SoC = 1.0) − (min landing SoC).
@@ -122,10 +192,16 @@ window.CNSSettings = (function () {
      *  EXCEPTION (Notion 'Range inc. reserves' checkbox → range_incl_reserves):
      *  the profile's catalog range is already the USABLE range — the reserves
      *  are flown off in the published figure, so applying the landing-reserve
-     *  build-down again would double-count. Those aircraft always get 1.0. */
+     *  build-down again would double-count. Those aircraft always get 1.0.
+     *
+     *  On a winter day the cold share comes off on top, for every aircraft: the reserve itself is untouched. */
     function usableFraction(plane) {
+        const mild = _usableMild(plane), cold = coldFraction(plane);
+        return cold > 0 ? Math.max(0.05, mild - cold) : mild;
+    }
+    function _usableMild(plane) {
         if (plane && plane.range_incl_reserves) return 1.0;   // reserves already flown off the published range
-        const s = loadAll().landingReserve;
+        const s = _now().landingReserve;
         if (!s.enabled) return 1.0;
         const ev = evtolReserveFraction(plane, s);
         if (ev != null) return Math.max(0.05, Math.min(1.0, 1.0 - ev));
@@ -147,7 +223,7 @@ window.CNSSettings = (function () {
         if (!isPoweredLift(plane)) return null;
         const speed = +(plane && plane.speed_kmh), range = +(plane && plane.range_km);
         if (!(speed > 0 && range > 0)) return null;
-        s = s || loadAll().landingReserve;
+        s = s || _now().landingReserve;
         const min = Math.max(5, Math.min(30, +s.evtolMinutes || 5));
         return (min / 60) * speed / range;
     }
@@ -155,7 +231,7 @@ window.CNSSettings = (function () {
     /** The reserve as people read it: '5 min' for an eVTOL, '20 %' for everything else ('' when off). */
     function reserveLabel(plane) {
         if (plane && plane.range_incl_reserves) return 'in published range';
-        const s = loadAll().landingReserve;
+        const s = _now().landingReserve;
         if (!s.enabled) return '';
         if (evtolReserveFraction(plane, s) != null) return Math.max(5, Math.min(30, +s.evtolMinutes || 5)) + ' min';
         return Math.round(s.minLandingSoc * 100) + ' %';
@@ -178,7 +254,7 @@ window.CNSSettings = (function () {
      *  is off; 1/eff when on (e.g. delivering 100 kWh through an 88%-efficient
      *  charger pulls 113.6 kWh from the grid). */
     function gridDemandFactor() {
-        const s = loadAll().chargerEfficiency;
+        const s = _now().chargerEfficiency;
         if (!s.enabled) return 1.0;
         return 1.0 / Math.max(0.5, Math.min(1.0, +s.value || 0.88));
     }
@@ -188,7 +264,7 @@ window.CNSSettings = (function () {
      *  Cascades into leg distance, energy, flight time, and routing reach. */
     function routingFactor(plane) {
         if (_isVfr(plane)) return 1.0;   // VFR flies near the great-circle — airways padding is an IFR construct
-        const s = loadAll().routingPadding;
+        const s = _now().routingPadding;
         if (!s.enabled) return 1.0;
         return Math.max(1.0, Math.min(1.5, +s.factor || 1.05));
     }
@@ -207,7 +283,7 @@ window.CNSSettings = (function () {
         // Seam: when the catalog grows a per-aircraft reserve-distance column,
         // it slots in beside alternate_km in the planner's reserve term.
         if (plane && plane.range_incl_reserves) return false;
-        const s = loadAll().alternateReserve;
+        const s = _now().alternateReserve;
         return !!(s && s.enabled);
     }
 
@@ -219,7 +295,7 @@ window.CNSSettings = (function () {
     function sidStarPaddingKm(plane) {
         if (_isVfr(plane)) return 0;   // SID/STAR are IFR terminal procedures — VFR joins the pattern directly
         if (isPoweredLift(plane)) return 0;   // an eVTOL flies point-in-space approaches to a FATO, not runway SIDs/STARs (ruled 2026-11-18)
-        const s = loadAll().sidStarPadding;
+        const s = _now().sidStarPadding;
         if (!s || !s.enabled) return 0;
         return Math.max(5, Math.min(50, +s.km || 10));
     }
@@ -231,7 +307,7 @@ window.CNSSettings = (function () {
      *  powered-lift (type ~ VTOL) and training flights, which never pay the
      *  overhead. */
     function climbOverheadPct() {
-        const s = loadAll().climbModel;
+        const s = _now().climbModel;
         if (!s || !s.enabled) return 0;
         return Math.max(0, Math.min(0.20, +s.overheadPct || 0.10));
     }
@@ -242,7 +318,7 @@ window.CNSSettings = (function () {
      *  by construction: range proxies mass + cruise altitude (memo §3.1).
      *  Clamped to [0.05, 0.30]. */
     function climbSatFrac() {
-        const s = loadAll().climbModel;
+        const s = _now().climbModel;
         return Math.max(0.05, Math.min(0.30, +((s && s.satFrac) || 0.15)));
     }
 
@@ -252,7 +328,7 @@ window.CNSSettings = (function () {
      *  charging (top up only what the next leg needs), the original behaviour.
      *  Resolvers should use `perAirportTarget(id) ?? chargeTargetDefault()`. */
     function chargeTargetDefault() {
-        const s = loadAll().chargeTarget;
+        const s = _now().chargeTarget;
         if (!s || !s.enabled) return null;
         return Math.max(0.1, Math.min(1.0, +s.value || 0.80));
     }
@@ -262,30 +338,36 @@ window.CNSSettings = (function () {
      *  badge or `activeFlags`. The €/kWh field in Model settings (C1a) edits this
      *  same value; until then it returns the 0.60 default. */
     function chargeRate() {
-        const s = loadAll().chargeRate;
+        const s = _now().chargeRate;
         const v = +(s && s.value);
         return isFinite(v) && v >= 0 ? v : 0.60;
     }
 
-    /** Effective charge power (kW) a battery can actually accept: the smaller
+    /** Charge power (kW) a battery can accept in mild weather: the smaller
      *  of the charger's rated power and the pack's C-rate limit
      *  (`cRate × batteryKwh`). This is the CC-plateau half of the charging-curve
      *  model, so it's gated on the SAME `chargeTaper` toggle. Identity (returns
      *  `powerKw`) when that toggle is off or battery size is unknown. The C-rate
      *  is the global `chargeTaper.cRate` — the catalog no longer carries a
      *  per-aircraft one. */
-    function effectiveChargePower(powerKw, batteryKwh, maxChargeKw) {
+    function acceptanceKw(powerKw, batteryKwh, maxChargeKw) {
         let p = Math.max(0, +powerKw || 0);
         // Published OEM acceptance cap (Notion max_charge_kw): a hard physical
         // limit on the TOTAL power the aircraft can take — applies regardless of
         // the taper toggle, and caps the combined draw of multi-charger aircraft.
         if (maxChargeKw != null && isFinite(+maxChargeKw) && +maxChargeKw > 0) p = Math.min(p, +maxChargeKw);
-        const s = loadAll().chargeTaper;
+        const s = _now().chargeTaper;
         if (!s.enabled) return p;
         const batt = Math.max(0, +batteryKwh || 0);
         if (!batt) return p;
         const cr = Math.max(0.1, Math.min(10, +s.cRate || 5.0));
         return Math.min(p, cr * batt);
+    }
+    /** The power a charge runs on: acceptanceKw, lowered on a winter day so the same charge takes `chargeSlower`
+     *  longer. The ONE place the cold touches charging: time, power curve, peak and energy all derive from this power.
+     *  Apply it once per charge; a cap per charger inside a multi-charger sum is acceptanceKw. */
+    function effectiveChargePower(powerKw, batteryKwh, maxChargeKw) {
+        return acceptanceKw(powerKw, batteryKwh, maxChargeKw) / (1 + winter().chargeSlower);
     }
 
     // A charge's place on the taper curve, shared by chargeTimeMin and chargePowerAt so the two
@@ -293,7 +375,7 @@ window.CNSSettings = (function () {
     // P(SoC) = p · floor^((SoC−thr)/(1−thr)) — a CV-phase current taper. The charge sits at its
     // true SoC range when known (R7), else the legacy top slice (ends at 100%).
     function _taperBand(e, batteryKwh, startSocFrac) {
-        const s = loadAll().chargeTaper;
+        const s = _now().chargeTaper;
         const thr   = Math.max(0.5, Math.min(0.95, +s.threshold || 0.75));
         const floor = Math.max(0.05, Math.min(0.95, +s.taperPower || 0.30));
         const batt  = Math.max(1e-9, +batteryKwh);
@@ -315,7 +397,7 @@ window.CNSSettings = (function () {
         const e = Math.max(0, +energyKwh || 0);
         const p = Math.max(1e-9, +powerKw || 0);
         if (e === 0) return 0;
-        const s = loadAll().chargeTaper;
+        const s = _now().chargeTaper;
         if (!s.enabled || !batteryKwh) return 60 * e / p;
         const { thr, b, batt, start, end } = _taperBand(e, batteryKwh, startSocFrac);
         let hours = 0;
@@ -333,7 +415,7 @@ window.CNSSettings = (function () {
      *  chargeTimeMin integrates, by state of charge instead of time (full power to the knee, then the exponential
      *  roll-off). Flat when the taper is off. The smart-charging allocation steps it as the battery fills. */
     function acceptKw(socFrac, powerKw, batteryKwh) {
-        const p = Math.max(0, +powerKw || 0), s = loadAll().chargeTaper;
+        const p = Math.max(0, +powerKw || 0), s = _now().chargeTaper;
         if (!s.enabled || !batteryKwh || !p) return p;
         const { thr, b } = _taperBand(0, batteryKwh, 0), soc = Math.max(0, Math.min(1, +socFrac || 0));
         return soc <= thr ? p : p * Math.exp(-b * (soc - thr) / (1 - thr));
@@ -345,21 +427,44 @@ window.CNSSettings = (function () {
      *  taper is off. Callers keep 0 ≤ tMin < duration. */
     function chargePowerAt(tMin, energyKwh, powerKw, batteryKwh, startSocFrac) {
         const p = Math.max(0, +powerKw || 0), e = Math.max(0, +energyKwh || 0);
-        if (!loadAll().chargeTaper.enabled || !batteryKwh || !p || !e) return p;
+        if (!_now().chargeTaper.enabled || !batteryKwh || !p || !e) return p;
         const { thr, b, batt, start, end } = _taperBand(e, batteryKwh, startSocFrac);
         const h = Math.max(0, +tMin || 0) / 60, hFull = start < thr ? batt * (Math.min(end, thr) - start) / p : 0;
         if (end <= thr || h < hFull) return p;
         return p / (Math.exp(b * Math.max(0, (start - thr) / (1 - thr))) + b * p / (batt * (1 - thr)) * (h - hFull));
     }
 
+    // ---- the forecast (weather.js): wind.mode 'live' puts a field in force in place of the one typed wind. Its key, the
+    // hour and the height sit in wind; the field itself has its own storage. Not loaded (yet) = still air.
+    const _live = (w) => !!(w && w.enabled && w.mode === 'live');
+    const _field = (w) => (window.CNSWeather ? CNSWeather.get(w.key) : null);
+    /** The forecast the figures run on: { valid, run, source, altFt (null: by aircraft), frozen (saved with a link) }.
+     *  null when the wind is off or by hand, and when no forecast is loaded: then the plan is in still air. */
+    function forecast() {
+        const w = _now().wind, f = _live(w) ? _field(w) : null;
+        return f && { valid: f.valid, run: f.run, source: f.source, altFt: _ownFt(w), frozen: !!w.frozen };
+    }
+    const _ownFt = (w) => (+w.altFt > 0 ? _in(w.altFt, 100, 40000, null) : null);
+    /** The height an aircraft cruises at, in m above the GROUND: the plan's own height, else the catalog's cruise_alt_m,
+     *  else by kind: an eVTOL 450, VFR 900, IFR 3,000, with more than 19 seats 6,000. Only the forecast asks. */
+    function cruiseAltM(plane) {
+        const own = _ownFt(_now().wind), p = plane || {}; if (own) return own * 0.3048;
+        if (+p.cruise_alt_m > 0) return Math.min(12000, +p.cruise_alt_m);
+        return isPoweredLift(p) ? 450 : _isVfr(p) ? 900 : +p.seats > 19 ? 6000 : 3000;
+    }
+
     /** The wind triangle for one leg: the aircraft holds its catalog cruise speed THROUGH THE AIR (true airspeed),
      *  the air moves over the ground. Headwind = V·cos(wind − course), crosswind = V·sin(…); the heading correction
      *  WCA = asin(crosswind / TAS) and the ground speed GS = TAS·cos(WCA) − headwind. `factor` = TAS / GS is the air
      *  distance flown per ground km: time and energy scale with it. Identity when the wind is off. `ok` false: the
-     *  crosswind is at least the airspeed or the ground speed is (near) zero, so the leg can't be flown. */
-    function windLeg(courseDeg, tasKmh) {
-        const w = loadAll().wind, tas = +tasKmh || 0;
-        if (!w || !w.enabled || !(tas > 0) || !(+w.kt > 0)) return { factor: 1, gsKmh: tas, headKt: 0, wcaDeg: 0, ok: true };
+     *  crosswind is at least the airspeed or the ground speed is (near) zero, so the leg can't be flown.
+     *  `where` = { from, to, altM } ({lat, lon}, height above the ground): a forecast blows differently everywhere, so it
+     *  is flown piece by piece along that leg (CNSWeather.leg). The typed wind doesn't need it; without it a forecast
+     *  says nothing. */
+    function windLeg(courseDeg, tasKmh, where) {
+        const w = _now().wind, tas = +tasKmh || 0, f = _live(w) && where && tas > 0 ? _field(w) : null;
+        if (f) return CNSWeather.leg(f, where.from, where.to, where.altM, tas);
+        if (!w || !w.enabled || _live(w) || !(tas > 0) || !(+w.kt > 0)) return { factor: 1, gsKmh: tas, headKt: 0, wcaDeg: 0, ok: true };
         const V = +w.kt * 1.852, th = ((+w.fromDeg || 0) - (+courseDeg || 0)) * Math.PI / 180;
         const head = V * Math.cos(th), cross = V * Math.sin(th);
         if (Math.abs(cross) >= tas) return { factor: 10, gsKmh: 0, headKt: head / 1.852, wcaDeg: 90, ok: false };
@@ -367,16 +472,31 @@ window.CNSSettings = (function () {
         if (!(gs > tas / 10)) return { factor: 10, gsKmh: Math.max(0, gs), headKt: head / 1.852, wcaDeg: wca * 180 / Math.PI, ok: false };
         return { factor: tas / gs, gsKmh: gs, headKt: head / 1.852, wcaDeg: wca * 180 / Math.PI, ok: true };
     }
-    /** The worst air-km per ground-km in any direction (a straight headwind): for reserves whose direction isn't modelled. */
-    function windWorstFactor(tasKmh) {
-        const w = loadAll().wind, tas = +tasKmh || 0;
+    const _worst = (tas, V) => (V < tas * 0.9 ? tas / (tas - V) : 10);
+    /** The worst air-km per ground-km in any direction (a straight headwind): for reserves whose direction isn't modelled.
+     *  In a forecast: the wind at `at` ({lat, lon}), without it the strongest in the area. */
+    function windWorstFactor(tasKmh, plane, at) {
+        const w = _now().wind, tas = +tasKmh || 0;
+        if (_live(w)) {
+            const f = tas > 0 ? _field(w) : null; if (!f) return 1;
+            const here = at ? CNSWeather.at(f, at.lat, at.lon, cruiseAltM(plane)) : null;
+            return _worst(tas, at ? (here ? here.kt * 1.852 : 0) : CNSWeather.strongestKmh(f, cruiseAltM(plane)));
+        }
         if (!w || !w.enabled || !(tas > 0) || !(+w.kt > 0)) return 1;
-        const V = +w.kt * 1.852; return V < tas * 0.9 ? tas / (tas - V) : 10;
+        return _worst(tas, +w.kt * 1.852);
+    }
+    /** The best air-km per ground-km anywhere (a straight tailwind; 1 in still air): no leg can do better, so the route
+     *  search may leave out what lies beyond it. In a forecast: the strongest wind in the whole area. */
+    function windBestFactor(tasKmh, plane) {
+        const w = _now().wind, tas = +tasKmh || 0;
+        if (!w || !w.enabled) return 1;
+        if (!_live(w)) return Math.min(1, windLeg(((+w.fromDeg || 0) + 180) % 360, tas).factor || 1);
+        const f = tas > 0 ? _field(w) : null; return f ? tas / (tas + CNSWeather.strongestKmh(f, cruiseAltM(plane))) : 1;
     }
 
     /** Convenience: state-of-the-world flags for UI badges / explanations. */
     function activeFlags() {
-        const s = loadAll();
+        const s = _now();
         return {
             landingReserve:    !!s.landingReserve.enabled,
             chargerEfficiency: !!s.chargerEfficiency.enabled,
@@ -387,22 +507,26 @@ window.CNSSettings = (function () {
             alternateReserve:  !!(s.alternateReserve && s.alternateReserve.enabled),
             climbModel:        !!(s.climbModel && s.climbModel.enabled),
             wind:              !!(s.wind && s.wind.enabled),
+            practiceMargin:    !!s.practiceMargin.enabled,
+            winter:            !!s.winter.enabled,
             anyOn: !!(s.landingReserve.enabled || s.chargerEfficiency.enabled ||
                       s.chargeTaper.enabled || s.routingPadding.enabled ||
                       (s.sidStarPadding && s.sidStarPadding.enabled) ||
                       (s.chargeTarget && s.chargeTarget.enabled) ||
                       (s.alternateReserve && s.alternateReserve.enabled) ||
                       (s.climbModel && s.climbModel.enabled) ||
-                      (s.wind && s.wind.enabled)),
+                      (s.wind && s.wind.enabled) ||
+                      s.practiceMargin.enabled || s.winter.enabled),
         };
     }
 
     return {
         DEFAULTS, KEY,
-        loadAll, save, reset, subscribe,
-        OPERATING_DAYS_PER_YEAR, OPERATING_DAYS_PER_MONTH, usableFraction, gridDemandFactor, routingFactor, sidStarPaddingKm, chargeTimeMin, chargePowerAt, acceptKw, windLeg, windWorstFactor,
+        loadAll, hold, save, reset, subscribe,
+        OPERATING_DAYS_PER_YEAR, OPERATING_DAYS_PER_MONTH, usableFraction, gridDemandFactor, routingFactor, sidStarPaddingKm, chargeTimeMin, chargePowerAt, acceptKw, windLeg, windWorstFactor, windBestFactor, cruiseAltM, forecast,
         effectiveChargePower, chargeTargetDefault, chargeRate, activeFlags,
         alternateReserveEnabled, climbOverheadPct, climbSatFrac,
         isPoweredLift, evtolReserveFraction, reserveLabel, alternateOf,
+        practiceMargin, winter, coldFraction, acceptanceKw, whatIf, stamp,
     };
 })();

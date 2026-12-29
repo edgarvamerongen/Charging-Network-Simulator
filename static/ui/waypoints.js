@@ -107,14 +107,15 @@
     const m = model();
     if (m.error) { S.err = m.error; S.result = null; S.profile = null; S.rail = 'form'; UI.render(); return; }
     const prof = profile(m), p = UI.plane(), ch = UI.charger(), T = prof.totals, last = m.waypoints[m.waypoints.length - 1];
+    const hours = legs => legs.reduce((s, l) => s + l.flightMin - l.marginMin, 0) / 60;   // stored times never hold the practice margin (recompute.js _storeLeg)
     const stops = (m.closed ? m.waypoints.slice(1, -1) : m.waypoints.slice(1, -1)).map(n => Object.assign({ _manual: true }, n));
     const dest = m.closed ? (m.waypoints.length > 1 ? last : m.waypoints[0]) : last;
     S.result = {
       trip_type: m.tripType, plane: { name: p.name, id: p.id, svg: p.svg, battery_kwh: p.battery_kwh, range_km: p.range_km, speed_kmh: p.speed_kmh },
       charger: { id: ch.id, name: ch.name, power_kw: ch.power_kw }, leg_energy_kwh: (prof.legs[0] || {}).energyKwh || 0,
-      multi_leg: m.closed || stops.length > 0, stops, flight_time_h: T.flightMin / 60, total_flight_time_h: T.flightMin / 60, total_distance_km: T.distKm,
+      multi_leg: m.closed || stops.length > 0, stops, flight_time_h: hours(prof.legs) / CNSFlight.airRatio(prof.legs[0]) /* one leg: still air, the scheduler adds the wind */, total_flight_time_h: hours(prof.legs), total_distance_km: T.distKm,
       recharge_energy_kwh: T.gridKwh, total_recharge_energy_kwh: T.gridKwh, total_charge_time_min: T.chargeMin,
-      legs: prof.legs.map(l => ({ from: { name: l.fromName, ident: l.fromIdent }, to: { name: l.toName, ident: l.toIdent }, distance_km: l.distKm, flight_time_h: l.flightMin / 60, energy_kwh: l.energyKwh })),
+      legs: prof.legs.map(CNSRecompute.storeLeg),
       charges: prof.charges.map(c => ({ ident: c.ident, name: c.name, lat: c.lat, lon: c.lon, role: c.role, at_index: c.atIndex, energy_kwh: c.energyKwh })),
       _origin: node(S.origin), _dest: dest, _wps: m.waypoints, _legVias: m.legVias,
       _custom: { legVias: m.legVias, closed: m.closed, points: S.points.map(q => q.kind === 'ap' ? { kind: 'ap', ident: q.ap.ident } : q) },

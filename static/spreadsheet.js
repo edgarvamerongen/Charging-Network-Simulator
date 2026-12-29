@@ -19,6 +19,8 @@ window.CNSSpreadsheet = (function () {
             stops: (t.stops || []).map(s => ({ ident: s.ident, name: s.name, lat: s.lat, lon: s.lon })),
             chargerId: t.chargerId, chargerName: t.chargerName, chargerPower: t.chargerPower,
             tripType: t.tripType, multiLeg: !!t.multiLeg, freqN: t.freqN, freqUnit: t.freqUnit,
+            // Expected traffic: it lands here from somewhere unspecified, so there is no origin to print.
+            ...(t.visit ? { tripType: 'visit', flownKm: +t.trainingRangeKm || 0, originIdent: '', originName: '', originLat: null, originLon: null } : {}),
         }));
     }
 
